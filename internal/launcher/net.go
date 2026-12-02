@@ -1,4 +1,4 @@
-package main
+package launcher
 
 import (
 	"bytes"
@@ -16,9 +16,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"hypercube/internal/app"
 )
 
-const userAgent = "Hypercube/" + appVersion + " (minecraft launcher)"
+const userAgent = "Hypercube/" + app.Version + " (minecraft launcher)"
 
 var httpClient = &http.Client{
 	Timeout: 0,
@@ -140,15 +142,15 @@ func postJSON(url string, body any, v any, headers ...map[string]string) error {
 }
 
 func cachedJSON(url, cacheName string, maxAge time.Duration, v any) error {
-	path := store.CacheDir("meta", cacheName)
+	path := Data.CacheDir("meta", cacheName)
 	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < maxAge {
-		if readJSON(path, v) == nil {
+		if ReadJSON(path, v) == nil {
 			return nil
 		}
 	}
 	data, err := doRequest("GET", url, nil, nil)
 	if err != nil {
-		if readJSON(path, v) == nil {
+		if ReadJSON(path, v) == nil {
 			return nil
 		}
 		return err
@@ -305,7 +307,7 @@ func downloadAll(t *Task, label string, items []DL) error {
 			t.Stage(fmt.Sprintf("%s · %d arquivos", label, len(pending)), int64(len(pending)))
 		}
 	}
-	workers := store.Settings().Concurrency
+	workers := Data.Settings().Concurrency
 	if workers > len(pending) {
 		workers = len(pending)
 	}

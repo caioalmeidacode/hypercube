@@ -1,4 +1,4 @@
-package main
+package api
 
 import (
 	"encoding/json"
@@ -7,36 +7,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"hypercube/internal/app"
+	"hypercube/internal/launcher"
+	"hypercube/internal/server"
+	"hypercube/internal/shell"
 )
 
-func writeJSONResp(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(v)
-}
-
-func writeErr(w http.ResponseWriter, err error) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	code := 400
-	if err == errNotFound {
-		code = 404
-	}
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-}
-
-func decode(r *http.Request, v any) error {
-	defer r.Body.Close()
-	return json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(v)
-}
-
-var safeName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-
-func registerAPI(mux *http.ServeMux, token string) {
+func Register(mux *http.ServeMux, token string) {
 
 	guard := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -64,8 +45,8 @@ func registerAPI(mux *http.ServeMux, token string) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
-		ch := hub.Subscribe()
-		defer hub.Unsubscribe(ch)
+		ch := launcher.Events.Subscribe()
+		defer launcher.Events.Unsubscribe(ch)
 		fmt.Fprintf(w, "retry: 1500\n\n")
 		fl.Flush()
 		tick := time.NewTicker(15 * time.Second)
@@ -88,84 +69,84 @@ func registerAPI(mux *http.ServeMux, token string) {
 
 	handle("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		running := map[string]bool{}
-		for _, in := range store.List() {
-			if isRunning(in.ID) {
+		for _, in := range launcher.Data.List() {
+			if launcher.IsRunning(in.ID) {
 				running[in.ID] = true
 			}
 		}
-		ps := publicSettings()
-		writeJSONResp(w, map[string]any{
-			"instances": store.List(), "running": running, "tasks": TaskSnapshot(),
+		ps := launcher.PublicSettings()
+		server.WriteJSON(w, map[string]any{
+			"instances": launcher.Data.List(), "running": running, "tasks": launcher.TaskSnapshot(),
 			"settings": ps["settings"], "profile": ps["profile"], "mcAccount": ps["mcAccount"],
-			"version": appVersion, "dataDir": store.root,
+			"version": app.Version, "dataDir": launcher.Data.Root,
 		})
 	})
 
 	handle("GET /api/versions", func(w http.ResponseWriter, r *http.Request) {
-		m, err := getManifest()
+		m, err := launcher.GetManifest()
 		if err != nil {
-			writeErr(w, fmt.Errorf("sem conexão com a Mojang: %w", err))
+			server.WriteError(w, fmt.Errorf("sem conexão com a Mojang: %w", err))
 			return
 		}
-		writeJSONResp(w, m)
+		server.WriteJSON(w, m)
 	})
 
 	handle("GET /api/loaders/{loader}", func(w http.ResponseWriter, r *http.Request) {
-		lv, err := loaderVersions(r.PathValue("loader"), r.URL.Query().Get("mc"))
+		lv, err := launcher.LoaderVersions(r.PathValue("loader"), r.URL.Query().Get("mc"))
 		if err != nil {
-			writeErr(w, err)
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, lv)
+		server.WriteJSON(w, lv)
 	})
 
 	handle("POST /api/instances", func(w http.ResponseWriter, r *http.Request) {
-		var in Instance
-		if err := decode(r, &in); err != nil {
-			writeErr(w, err)
+		var in launcher.Instance
+		if err := server.Decode(r, &in); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		in.ID = newID()
+		in.ID = launcher.NewID()
 		in.Name = strings.TrimSpace(in.Name)
 		if in.Name == "" {
 			in.Name = "Minecraft " + in.MCVersion
 		}
 		if in.MCVersion == "" {
-			writeErr(w, fmt.Errorf("escolha uma versão"))
+			server.WriteError(w, fmt.Errorf("escolha uma versão"))
 			return
 		}
 		if in.Loader == "" {
 			in.Loader = "vanilla"
 		}
 		in.Installed, in.VersionID, in.Mods, in.Modlists, in.Categories = false, "", nil, nil, nil
-		if err := store.Add(&in); err != nil {
-			writeErr(w, err)
+		if err := launcher.Data.Add(&in); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		go installInstance(in.ID)
-		emitInstance(in.ID)
-		writeJSONResp(w, in)
+		go launcher.InstallInstance(in.ID)
+		launcher.EmitInstance(in.ID)
+		server.WriteJSON(w, in)
 	})
 
 	handle("GET /api/instances/{id}", func(w http.ResponseWriter, r *http.Request) {
-		in, ok := store.Get(r.PathValue("id"))
+		in, ok := launcher.Data.Get(r.PathValue("id"))
 		if !ok {
-			writeErr(w, errNotFound)
+			server.WriteError(w, server.ErrNotFound)
 			return
 		}
 		in.Mods = nil
-		writeJSONResp(w, map[string]any{"instance": in, "running": isRunning(in.ID)})
+		server.WriteJSON(w, map[string]any{"instance": in, "running": launcher.IsRunning(in.ID)})
 	})
 
 	handle("PATCH /api/instances/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var p map[string]json.RawMessage
-		if err := decode(r, &p); err != nil {
-			writeErr(w, err)
+		if err := server.Decode(r, &p); err != nil {
+			server.WriteError(w, err)
 			return
 		}
 		id := r.PathValue("id")
 		reinstall := false
-		err := store.Update(id, func(in *Instance) error {
+		err := launcher.Data.Update(id, func(in *launcher.Instance) error {
 			str := func(k string, dst *string) {
 				if v, ok := p[k]; ok {
 					json.Unmarshal(v, dst)
@@ -190,142 +171,142 @@ func registerAPI(mux *http.ServeMux, token string) {
 			return nil
 		})
 		if err != nil {
-			writeErr(w, err)
+			server.WriteError(w, err)
 			return
 		}
 		if reinstall {
-			go installInstance(id)
+			go launcher.InstallInstance(id)
 		}
-		emitInstance(id)
-		writeJSONResp(w, map[string]bool{"ok": true})
+		launcher.EmitInstance(id)
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("DELETE /api/instances/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if isRunning(id) {
-			writeErr(w, fmt.Errorf("feche o jogo primeiro"))
+		if launcher.IsRunning(id) {
+			server.WriteError(w, fmt.Errorf("feche o jogo primeiro"))
 			return
 		}
-		if err := store.Remove(id); err != nil {
-			writeErr(w, err)
+		if err := launcher.Data.Remove(id); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		hub.Emit("removed", id)
-		writeJSONResp(w, map[string]bool{"ok": true})
+		launcher.Events.Emit("removed", id)
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("POST /api/instances/{id}/duplicate", func(w http.ResponseWriter, r *http.Request) {
-		src, ok := store.Get(r.PathValue("id"))
+		src, ok := launcher.Data.Get(r.PathValue("id"))
 		if !ok {
-			writeErr(w, errNotFound)
+			server.WriteError(w, server.ErrNotFound)
 			return
 		}
 		cp := src
-		cp.ID = newID()
+		cp.ID = launcher.NewID()
 		cp.Name = src.Name + " (cópia)"
 		cp.Created = time.Now().Unix()
 		cp.LastPlayed, cp.Playtime = 0, 0
-		if err := copyDir(store.GameDir(src.ID), store.GameDir(cp.ID)); err != nil {
-			writeErr(w, err)
+		if err := copyDir(launcher.Data.GameDir(src.ID), launcher.Data.GameDir(cp.ID)); err != nil {
+			server.WriteError(w, err)
 			return
 		}
 		if p := instanceIconFile(src.ID); p != "" {
-			copyFile(p, filepath.Join(store.InstanceDir(cp.ID), filepath.Base(p)))
+			launcher.CopyFile(p, filepath.Join(launcher.Data.InstanceDir(cp.ID), filepath.Base(p)))
 		}
-		if err := store.Add(&cp); err != nil {
-			writeErr(w, err)
+		if err := launcher.Data.Add(&cp); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		emitInstance(cp.ID)
-		writeJSONResp(w, cp)
+		launcher.EmitInstance(cp.ID)
+		server.WriteJSON(w, cp)
 	})
 
 	handle("POST /api/instances/{id}/install", func(w http.ResponseWriter, r *http.Request) {
-		go installInstance(r.PathValue("id"))
-		writeJSONResp(w, map[string]bool{"ok": true})
+		go launcher.InstallInstance(r.PathValue("id"))
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("POST /api/instances/{id}/launch", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if isRunning(id) {
-			writeErr(w, fmt.Errorf("já está em execução"))
+		if launcher.IsRunning(id) {
+			server.WriteError(w, fmt.Errorf("já está em execução"))
 			return
 		}
-		if store.Settings().MCAccount == nil {
-			writeErr(w, errNeedAccount)
+		if launcher.Data.Settings().MCAccount == nil {
+			server.WriteError(w, launcher.ErrNeedAccount)
 			return
 		}
 		go func() {
-			if err := launchInstance(id); err != nil {
-				appendLog(id, "[Hypercube] ERRO: "+err.Error())
-				hub.Emit("toast", map[string]string{"kind": "error", "text": err.Error()})
+			if err := launcher.LaunchInstance(id); err != nil {
+				launcher.AppendLog(id, "[Hypercube] ERRO: "+err.Error())
+				launcher.Events.Emit("toast", map[string]string{"kind": "error", "text": err.Error()})
 			}
 		}()
-		writeJSONResp(w, map[string]bool{"ok": true})
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("POST /api/instances/{id}/kill", func(w http.ResponseWriter, r *http.Request) {
-		if err := killInstance(r.PathValue("id")); err != nil {
-			writeErr(w, err)
+		if err := launcher.KillInstance(r.PathValue("id")); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, map[string]bool{"ok": true})
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("GET /api/instances/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
-		writeJSONResp(w, getLogs(r.PathValue("id")))
+		server.WriteJSON(w, launcher.GetLogs(r.PathValue("id")))
 	})
 
 	handle("POST /api/instances/{id}/open", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if _, ok := store.Get(id); !ok {
-			writeErr(w, errNotFound)
+		if _, ok := launcher.Data.Get(id); !ok {
+			server.WriteError(w, server.ErrNotFound)
 			return
 		}
-		dir := store.GameDir(id)
+		dir := launcher.Data.GameDir(id)
 		switch sub := r.URL.Query().Get("sub"); sub {
 		case "mods", "config", "saves", "resourcepacks", "shaderpacks", "logs", "screenshots", "crash-reports":
 			dir = filepath.Join(dir, sub)
 		}
 		os.MkdirAll(dir, 0o755)
-		openPath(dir)
-		writeJSONResp(w, map[string]bool{"ok": true})
+		shell.OpenPath(dir)
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("POST /api/instances/{id}/icon", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if _, ok := store.Get(id); !ok {
-			writeErr(w, errNotFound)
+		if _, ok := launcher.Data.Get(id); !ok {
+			server.WriteError(w, server.ErrNotFound)
 			return
 		}
 		data, err := io.ReadAll(io.LimitReader(r.Body, 25<<20))
 		if err != nil || len(data) == 0 {
-			writeErr(w, fmt.Errorf("imagem inválida"))
+			server.WriteError(w, fmt.Errorf("imagem inválida"))
 			return
 		}
-		ext := imageExt(data)
+		ext := launcher.ImageExt(data)
 		if ext == "" {
-			writeErr(w, fmt.Errorf("use uma imagem PNG, JPG, WEBP ou GIF"))
+			server.WriteError(w, fmt.Errorf("use uma imagem PNG, JPG, WEBP ou GIF"))
 			return
 		}
 		for _, old := range []string{".png", ".jpg", ".gif", ".webp"} {
-			os.Remove(filepath.Join(store.InstanceDir(id), "icon"+old))
+			os.Remove(filepath.Join(launcher.Data.InstanceDir(id), "icon"+old))
 		}
-		if err := os.WriteFile(filepath.Join(store.InstanceDir(id), "icon"+ext), data, 0o644); err != nil {
-			writeErr(w, err)
+		if err := os.WriteFile(filepath.Join(launcher.Data.InstanceDir(id), "icon"+ext), data, 0o644); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		store.Update(id, func(in *Instance) error {
+		launcher.Data.Update(id, func(in *launcher.Instance) error {
 			in.Icon = "custom:" + strconv.FormatInt(time.Now().UnixMilli(), 10)
 			return nil
 		})
-		emitInstance(id)
-		writeJSONResp(w, map[string]bool{"ok": true})
+		launcher.EmitInstance(id)
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	mux.HandleFunc("GET /api/instances/{id}/icon", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if !safeName.MatchString(id) {
+		if !server.SafeName.MatchString(id) {
 			http.NotFound(w, r)
 			return
 		}
@@ -339,14 +320,14 @@ func registerAPI(mux *http.ServeMux, token string) {
 
 	handle("GET /api/instances/{id}/mods", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		mods, err := scanMods(id)
+		modList, err := launcher.ScanMods(id)
 		if err != nil {
-			writeErr(w, err)
+			server.WriteError(w, err)
 			return
 		}
-		in, _ := store.Get(id)
-		writeJSONResp(w, map[string]any{
-			"mods": mods, "categories": in.Categories, "modlists": in.Modlists, "activeModlist": in.ActiveModlist,
+		in, _ := launcher.Data.Get(id)
+		server.WriteJSON(w, map[string]any{
+			"mods": modList, "categories": in.Categories, "modlists": in.Modlists, "activeModlist": in.ActiveModlist,
 		})
 	})
 
@@ -355,30 +336,30 @@ func registerAPI(mux *http.ServeMux, token string) {
 			Keys    []string `json:"keys"`
 			Enabled bool     `json:"enabled"`
 		}
-		if err := decode(r, &b); err != nil {
-			writeErr(w, err)
+		if err := server.Decode(r, &b); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		if err := toggleMods(r.PathValue("id"), b.Keys, b.Enabled); err != nil {
-			writeErr(w, err)
+		if err := launcher.ToggleMods(r.PathValue("id"), b.Keys, b.Enabled); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, map[string]bool{"ok": true})
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("POST /api/instances/{id}/mods/delete", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			Keys []string `json:"keys"`
 		}
-		if err := decode(r, &b); err != nil {
-			writeErr(w, err)
+		if err := server.Decode(r, &b); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		if err := deleteMods(r.PathValue("id"), b.Keys); err != nil {
-			writeErr(w, err)
+		if err := launcher.DeleteMods(r.PathValue("id"), b.Keys); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, map[string]bool{"ok": true})
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("POST /api/instances/{id}/mods/category", func(w http.ResponseWriter, r *http.Request) {
@@ -386,42 +367,42 @@ func registerAPI(mux *http.ServeMux, token string) {
 			Keys     []string `json:"keys"`
 			Category string   `json:"category"`
 		}
-		if err := decode(r, &b); err != nil {
-			writeErr(w, err)
+		if err := server.Decode(r, &b); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		if err := setCategory(r.PathValue("id"), b.Keys, b.Category); err != nil {
-			writeErr(w, err)
+		if err := launcher.SetCategory(r.PathValue("id"), b.Keys, b.Category); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, map[string]bool{"ok": true})
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("POST /api/instances/{id}/categories", func(w http.ResponseWriter, r *http.Request) {
-		var op CategoryOp
-		if err := decode(r, &op); err != nil {
-			writeErr(w, err)
+		var op launcher.CategoryOp
+		if err := server.Decode(r, &op); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		cid, err := categoryOp(r.PathValue("id"), op)
+		cid, err := launcher.ApplyCategoryOp(r.PathValue("id"), op)
 		if err != nil {
-			writeErr(w, err)
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, map[string]string{"id": cid})
+		server.WriteJSON(w, map[string]string{"id": cid})
 	})
 
 	handle("POST /api/instances/{id}/modlists", func(w http.ResponseWriter, r *http.Request) {
-		var op ModlistOp
-		if err := decode(r, &op); err != nil {
-			writeErr(w, err)
+		var op launcher.ModlistOp
+		if err := server.Decode(r, &op); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		if err := modlistOp(r.PathValue("id"), op); err != nil {
-			writeErr(w, err)
+		if err := launcher.ApplyModlistOp(r.PathValue("id"), op); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, map[string]bool{"ok": true})
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("POST /api/instances/{id}/mods/copy", func(w http.ResponseWriter, r *http.Request) {
@@ -429,23 +410,23 @@ func registerAPI(mux *http.ServeMux, token string) {
 			Keys   []string `json:"keys"`
 			Target string   `json:"target"`
 		}
-		if err := decode(r, &b); err != nil {
-			writeErr(w, err)
+		if err := server.Decode(r, &b); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		n, err := copyMods(r.PathValue("id"), b.Target, b.Keys)
+		n, err := launcher.CopyMods(r.PathValue("id"), b.Target, b.Keys)
 		if err != nil {
-			writeErr(w, err)
+			server.WriteError(w, err)
 			return
 		}
-		hub.Emit("mods", b.Target)
-		writeJSONResp(w, map[string]int{"copied": n})
+		launcher.Events.Emit("mods", b.Target)
+		server.WriteJSON(w, map[string]int{"copied": n})
 	})
 
 	handle("POST /api/instances/{id}/mods/import", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if err := r.ParseMultipartForm(256 << 20); err != nil {
-			writeErr(w, err)
+			server.WriteError(w, err)
 			return
 		}
 		n := 0
@@ -455,38 +436,38 @@ func registerAPI(mux *http.ServeMux, token string) {
 				if err != nil {
 					continue
 				}
-				if err := importModFile(id, fh.Filename, f); err != nil {
+				if err := launcher.ImportModFile(id, fh.Filename, f); err != nil {
 					f.Close()
-					writeErr(w, err)
+					server.WriteError(w, err)
 					return
 				}
 				f.Close()
 				n++
 			}
 		}
-		writeJSONResp(w, map[string]int{"imported": n})
+		server.WriteJSON(w, map[string]int{"imported": n})
 	})
 
 	handle("POST /api/instances/{id}/mods/install", func(w http.ResponseWriter, r *http.Request) {
-		var req InstallReq
-		if err := decode(r, &req); err != nil {
-			writeErr(w, err)
+		var req launcher.InstallReq
+		if err := server.Decode(r, &req); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		if err := installRemote(r.PathValue("id"), req); err != nil {
-			writeErr(w, err)
+		if err := launcher.InstallRemote(r.PathValue("id"), req); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, map[string]bool{"ok": true})
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("GET /api/instances/{id}/mods/updates", func(w http.ResponseWriter, r *http.Request) {
-		u, err := checkUpdates(r.PathValue("id"))
+		u, err := launcher.CheckUpdates(r.PathValue("id"))
 		if err != nil {
-			writeErr(w, err)
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, u)
+		server.WriteJSON(w, u)
 	})
 
 	handle("POST /api/instances/{id}/mods/update", func(w http.ResponseWriter, r *http.Request) {
@@ -494,45 +475,45 @@ func registerAPI(mux *http.ServeMux, token string) {
 			Key       string `json:"key"`
 			VersionID string `json:"versionId"`
 		}
-		if err := decode(r, &b); err != nil {
-			writeErr(w, err)
+		if err := server.Decode(r, &b); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		if err := updateMod(r.PathValue("id"), b.Key, b.VersionID); err != nil {
-			writeErr(w, err)
+		if err := launcher.UpdateMod(r.PathValue("id"), b.Key, b.VersionID); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, map[string]bool{"ok": true})
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("GET /api/search", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		off, _ := strconv.Atoi(q.Get("offset"))
-		res, err := searchMods(q.Get("source"), q.Get("q"), q.Get("mc"), q.Get("loader"), q.Get("sort"), off, q.Get("type"))
+		res, err := launcher.SearchMods(q.Get("source"), q.Get("q"), q.Get("mc"), q.Get("loader"), q.Get("sort"), off, q.Get("type"))
 		if err != nil {
-			writeErr(w, err)
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, res)
+		server.WriteJSON(w, res)
 	})
 
 	mux.HandleFunc("GET /api/icon/{file}", func(w http.ResponseWriter, r *http.Request) {
 		f := r.PathValue("file")
-		if !safeName.MatchString(f) {
+		if !server.SafeName.MatchString(f) {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		http.ServeFile(w, r, store.CacheDir("icons", f))
+		http.ServeFile(w, r, launcher.Data.CacheDir("icons", f))
 	})
 
 	handle("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
-		var in Settings
-		if err := decode(r, &in); err != nil {
-			writeErr(w, err)
+		var in launcher.Settings
+		if err := server.Decode(r, &in); err != nil {
+			server.WriteError(w, err)
 			return
 		}
-		store.UpdateSettings(func(st *Settings) {
+		launcher.Data.UpdateSettings(func(st *launcher.Settings) {
 			prof, acc := st.Profile, st.MCAccount
 			*st = in
 			st.Profile, st.MCAccount = prof, acc
@@ -543,26 +524,26 @@ func registerAPI(mux *http.ServeMux, token string) {
 				st.MemoryMB = 512
 			}
 		})
-		writeJSONResp(w, publicSettings())
+		server.WriteJSON(w, launcher.PublicSettings())
 	})
 
-	registerProfileAPI(handle, mux)
-	registerMCAuthAPI(handle)
+	launcher.RegisterProfileAPI(handle, mux)
+	launcher.RegisterMCAuthAPI(handle)
 
 	handle("POST /api/open-url", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			URL string `json:"url"`
 		}
-		decode(r, &b)
+		server.Decode(r, &b)
 		if strings.HasPrefix(b.URL, "https://") || strings.HasPrefix(b.URL, "http://") {
-			openURL(b.URL)
+			shell.OpenURL(b.URL)
 		}
-		writeJSONResp(w, map[string]bool{"ok": true})
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 
 	handle("POST /api/open-data", func(w http.ResponseWriter, r *http.Request) {
-		openPath(store.root)
-		writeJSONResp(w, map[string]bool{"ok": true})
+		shell.OpenPath(launcher.Data.Root)
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 }
 
@@ -576,27 +557,13 @@ func copyDir(src, dst string) error {
 		if info.IsDir() {
 			return os.MkdirAll(target, 0o755)
 		}
-		return copyFile(p, target)
+		return launcher.CopyFile(p, target)
 	})
-}
-
-func imageExt(data []byte) string {
-	switch http.DetectContentType(data) {
-	case "image/gif":
-		return ".gif"
-	case "image/png":
-		return ".png"
-	case "image/jpeg":
-		return ".jpg"
-	case "image/webp":
-		return ".webp"
-	}
-	return ""
 }
 
 func instanceIconFile(id string) string {
 	for _, ext := range []string{".gif", ".png", ".jpg", ".webp"} {
-		p := filepath.Join(store.InstanceDir(id), "icon"+ext)
+		p := filepath.Join(launcher.Data.InstanceDir(id), "icon"+ext)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
 		}

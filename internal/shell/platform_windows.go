@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package shell
 
 import (
 	"os"
@@ -12,22 +12,22 @@ import (
 
 const createNoWindow = 0x08000000
 
-func hideWindow(cmd *exec.Cmd) {
+func HideWindow(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 }
 
-func openPath(p string) {
+func OpenPath(p string) {
 	cmd := exec.Command("explorer", p)
 	cmd.Start()
 }
 
-func revealFile(p string) {
+func RevealFile(p string) {
 	cmd := exec.Command("explorer")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `explorer /select,"` + p + `"`}
 	cmd.Start()
 }
 
-func openURL(u string) {
+func OpenURL(u string) {
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 	cmd.Start()
@@ -56,10 +56,10 @@ func findAppBrowser() string {
 	return ""
 }
 
-func openWindow(root, url string, closed chan struct{}) {
+func OpenWindow(root, url string, closed chan struct{}) {
 	browser := findAppBrowser()
 	if browser == "" {
-		openURL(url)
+		OpenURL(url)
 		return
 	}
 	profile := filepath.Join(root, "webview")
@@ -74,7 +74,7 @@ func openWindow(root, url string, closed chan struct{}) {
 		"--disable-extensions",
 	)
 	if err := cmd.Start(); err != nil {
-		openURL(url)
+		OpenURL(url)
 		return
 	}
 	go func() {
@@ -85,7 +85,7 @@ func openWindow(root, url string, closed chan struct{}) {
 	}()
 }
 
-func fatal(msg string) {
+func Fatal(msg string) {
 	mb := user32.NewProc("MessageBoxW")
 	t, _ := syscall.UTF16PtrFromString(msg)
 	c, _ := syscall.UTF16PtrFromString("Hypercube")

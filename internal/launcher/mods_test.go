@@ -1,4 +1,4 @@
-package main
+package launcher
 
 import (
 	"archive/zip"
@@ -21,7 +21,7 @@ func mkJar(t *testing.T, path string, files map[string]string) {
 
 func TestParse(t *testing.T) {
 	dir := t.TempDir()
-	store, _ = openStore(dir)
+	Data, _ = Open(dir)
 	png := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x10\x00\x00\x00\x10\x08\x06\x00\x00\x00"
 	mkJar(t, filepath.Join(dir, "a.jar"), map[string]string{
 		"fabric.mod.json": `{"id":"sodium","name":"Sodium","version":"0.5.8","description":"A modern

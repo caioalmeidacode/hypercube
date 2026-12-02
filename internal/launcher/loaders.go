@@ -1,4 +1,4 @@
-package main
+package launcher
 
 import (
 	"archive/zip"
@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"hypercube/internal/shell"
 )
 
 type LoaderVersion struct {
@@ -22,7 +24,7 @@ type LoaderVersion struct {
 	Recommended bool   `json:"recommended"`
 }
 
-func loaderVersions(loader, mc string) ([]LoaderVersion, error) {
+func LoaderVersions(loader, mc string) ([]LoaderVersion, error) {
 	switch loader {
 	case "fabric":
 		return fabricLikeVersions("https://meta.fabricmc.net/v2/versions/loader/"+mc, "fabric_"+mc+".json")
@@ -115,7 +117,7 @@ func cmpVersion(a, b string) int {
 }
 
 func forgeVersions(mc string) ([]LoaderVersion, error) {
-	path := store.CacheDir("meta", "forge_maven.xml")
+	path := Data.CacheDir("meta", "forge_maven.xml")
 	var data []byte
 	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < 30*time.Minute {
 		data, _ = os.ReadFile(path)
@@ -291,7 +293,7 @@ func readZipFile(zr *zip.Reader, name string) ([]byte, error) {
 }
 
 func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
-	installer := store.CacheDir("installers", fileName)
+	installer := Data.CacheDir("installers", fileName)
 	t.Stage("Baixando instalador", 0)
 	if err := downloadFile(DL{URL: url, Path: installer}, nil); err != nil {
 		return "", err
@@ -339,14 +341,14 @@ func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
 		if _, ok := viMap["jar"]; !ok {
 			viMap["jar"] = mc
 		}
-		if err := writeJSON(versionPath(id), viMap); err != nil {
+		if err := WriteJSON(versionPath(id), viMap); err != nil {
 			return "", err
 		}
 		uni, err := readZipFile(zr, prof.Install.FilePath)
 		if err != nil {
 			return "", fmt.Errorf("universal jar ausente no instalador")
 		}
-		dst := store.SharedDir("libraries", filepath.FromSlash(mavenPath(prof.Install.Path)))
+		dst := Data.SharedDir("libraries", filepath.FromSlash(mavenPath(prof.Install.Path)))
 		os.MkdirAll(filepath.Dir(dst), 0o755)
 		if err := os.WriteFile(dst, uni, 0o644); err != nil {
 			return "", err
@@ -379,7 +381,7 @@ func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root := store.SharedDir()
+	root := Data.SharedDir()
 	lp := filepath.Join(root, "launcher_profiles.json")
 	if _, err := os.Stat(lp); err != nil {
 		os.WriteFile(lp, []byte(`{"profiles":{},"selectedProfile":"","clientToken":"hypercube"}`), 0o644)
@@ -388,8 +390,8 @@ func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
 	var lastOut string
 	for _, flag := range []string{"--installClient", "--install-client"} {
 		cmd := exec.Command(java, "-jar", installer, flag, root)
-		cmd.Dir = store.CacheDir("installers")
-		hideWindow(cmd)
+		cmd.Dir = Data.CacheDir("installers")
+		shell.HideWindow(cmd)
 		var buf bytes.Buffer
 		pw := &lineWriter{fn: func(line string) {
 			buf.WriteString(line + "\n")
@@ -426,7 +428,7 @@ func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
 }
 
 func findInstalledVersion(id string) string {
-	entries, _ := os.ReadDir(store.SharedDir("versions"))
+	entries, _ := os.ReadDir(Data.SharedDir("versions"))
 	for _, e := range entries {
 		if strings.EqualFold(e.Name(), id) {
 			return e.Name()

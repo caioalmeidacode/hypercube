@@ -31,7 +31,7 @@ build.bat
 sh build.sh
 ```
 
-Output: `dist/Hypercube.exe`. Windows resources (icon, version info, manifest) live in `rsrc_windows_amd64.syso`; regenerate with:
+Output: `dist/Hypercube.exe`. Windows resources (icon, version info, manifest) live in `cmd/hypercube/rsrc_windows_amd64.syso`; regenerate with:
 
 ```
 go run tools/winres/main.go
@@ -62,12 +62,12 @@ Mojang requires every third-party launcher to use its own Azure application.
 
 | Path | Purpose |
 | --- | --- |
-| `main.go`, `api.go`, `events.go` | Local HTTP server, API and event stream |
-| `mojang.go`, `java.go`, `launch.go`, `log4j.go` | Versions, runtimes and game launch |
-| `loaders.go` | Fabric, Quilt, Forge and NeoForge installation |
-| `mods.go`, `remote.go` | Jar metadata, mod lists, Modrinth and CurseForge |
-| `profile.go`, `mcauth.go` | Local profile, backups and Microsoft sign-in |
-| `platform_*.go` | Windows window, icon and shell integration |
+| `cmd/hypercube/` | Entry point: flags, wiring, window lifetime; Windows resources (`rsrc_windows_amd64.syso`) |
+| `internal/app/` | Version |
+| `internal/api/` | HTTP routes |
+| `internal/launcher/` | Instances and settings, tasks and the event hub, downloads, versions, runtimes, game launch and logs, Fabric, Quilt, Forge and NeoForge installation, jar metadata, mod lists, Modrinth and CurseForge, local profile, backups and Microsoft sign-in |
+| `internal/server/` | Local listener, request decoding, JSON responses and shared errors |
+| `internal/shell/` | Data folder, app window, icon and dialogs |
 | `web/` | Embedded interface |
 | `assets/` | Icon sources |
 | `tools/winres/` | Windows resource generator |

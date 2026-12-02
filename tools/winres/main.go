@@ -261,7 +261,7 @@ func main() {
 	obj.WriteByte(0)
 	le32(&obj, 4)
 
-	if err := os.WriteFile("rsrc_windows_amd64.syso", obj.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile("cmd/hypercube/rsrc_windows_amd64.syso", obj.Bytes(), 0o644); err != nil {
 		panic(err)
 	}
 	fmt.Printf("rsrc_windows_amd64.syso: %d bytes, %d recursos\n", obj.Len(), len(leaves))

@@ -1,4 +1,4 @@
-package main
+package launcher
 
 import (
 	"crypto/rand"
@@ -9,6 +9,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"hypercube/internal/server"
 )
 
 type legacyAccount struct {
@@ -99,37 +101,40 @@ type Instance struct {
 
 type Store struct {
 	mu        sync.Mutex
-	root      string
+	Root      string
 	settings  Settings
 	instances map[string]*Instance
 }
 
-var store *Store
+var Data *Store
 
-func newID() string {
+func NewID() string {
 	b := make([]byte, 8)
 	rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
 func (s *Store) SharedDir(parts ...string) string {
-	return filepath.Join(append([]string{s.root, "shared"}, parts...)...)
-}
-func (s *Store) InstanceDir(id string) string { return filepath.Join(s.root, "instances", id) }
-func (s *Store) GameDir(id string) string     { return filepath.Join(s.root, "instances", id, "minecraft") }
-func (s *Store) CacheDir(parts ...string) string {
-	return filepath.Join(append([]string{s.root, "cache"}, parts...)...)
+	return filepath.Join(append([]string{s.Root, "shared"}, parts...)...)
 }
 
-func openStore(root string) (*Store, error) {
-	s := &Store{root: root, instances: map[string]*Instance{}}
+func (s *Store) InstanceDir(id string) string { return filepath.Join(s.Root, "instances", id) }
+
+func (s *Store) GameDir(id string) string { return filepath.Join(s.Root, "instances", id, "minecraft") }
+
+func (s *Store) CacheDir(parts ...string) string {
+	return filepath.Join(append([]string{s.Root, "cache"}, parts...)...)
+}
+
+func Open(root string) (*Store, error) {
+	s := &Store{Root: root, instances: map[string]*Instance{}}
 	for _, d := range []string{"instances", "shared", "cache"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			return nil, err
 		}
 	}
 	s.settings = Settings{MemoryMB: 4096, Concurrency: 12, Width: 1280, Height: 720}
-	readJSON(filepath.Join(root, "settings.json"), &s.settings)
+	ReadJSON(filepath.Join(root, "settings.json"), &s.settings)
 	if s.settings.Concurrency <= 0 {
 		s.settings.Concurrency = 12
 	}
@@ -152,7 +157,7 @@ func openStore(root string) (*Store, error) {
 			continue
 		}
 		var inst Instance
-		if readJSON(filepath.Join(root, "instances", e.Name(), "instance.json"), &inst) == nil && inst.ID != "" {
+		if ReadJSON(filepath.Join(root, "instances", e.Name(), "instance.json"), &inst) == nil && inst.ID != "" {
 			inst.normalize()
 			s.instances[inst.ID] = &inst
 		}
@@ -168,7 +173,7 @@ func (in *Instance) normalize() {
 		in.Categories = []Category{}
 	}
 	if len(in.Modlists) == 0 {
-		in.Modlists = []Modlist{{ID: newID(), Name: "Principal", Enabled: map[string]bool{}}}
+		in.Modlists = []Modlist{{ID: NewID(), Name: "Principal", Enabled: map[string]bool{}}}
 	}
 	for i := range in.Modlists {
 		if in.Modlists[i].Enabled == nil {
@@ -196,7 +201,7 @@ func (in *Instance) activeList() *Modlist {
 }
 
 func (s *Store) saveSettingsLocked() error {
-	return writeJSON(filepath.Join(s.root, "settings.json"), s.settings)
+	return WriteJSON(filepath.Join(s.Root, "settings.json"), s.settings)
 }
 
 func (s *Store) SaveSettings() error {
@@ -207,7 +212,7 @@ func (s *Store) SaveSettings() error {
 
 func (s *Store) saveInstanceLocked(in *Instance) error {
 	os.MkdirAll(s.InstanceDir(in.ID), 0o755)
-	return writeJSON(filepath.Join(s.InstanceDir(in.ID), "instance.json"), in)
+	return WriteJSON(filepath.Join(s.InstanceDir(in.ID), "instance.json"), in)
 }
 
 func (s *Store) Update(id string, fn func(in *Instance) error) error {
@@ -215,7 +220,7 @@ func (s *Store) Update(id string, fn func(in *Instance) error) error {
 	defer s.mu.Unlock()
 	in, ok := s.instances[id]
 	if !ok {
-		return errNotFound
+		return server.ErrNotFound
 	}
 	if err := fn(in); err != nil {
 		return err
@@ -307,7 +312,7 @@ func (s *Store) Profile() (Profile, bool) {
 }
 
 func (s *Store) reloadInstances() {
-	entries, _ := os.ReadDir(filepath.Join(s.root, "instances"))
+	entries, _ := os.ReadDir(filepath.Join(s.Root, "instances"))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range entries {
@@ -318,14 +323,14 @@ func (s *Store) reloadInstances() {
 			continue
 		}
 		var inst Instance
-		if readJSON(filepath.Join(s.root, "instances", e.Name(), "instance.json"), &inst) == nil && inst.ID == e.Name() {
+		if ReadJSON(filepath.Join(s.Root, "instances", e.Name(), "instance.json"), &inst) == nil && inst.ID == e.Name() {
 			inst.normalize()
 			s.instances[inst.ID] = &inst
 		}
 	}
 }
 
-func readJSON(path string, v any) error {
+func ReadJSON(path string, v any) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -333,7 +338,7 @@ func readJSON(path string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
-func writeJSON(path string, v any) error {
+func WriteJSON(path string, v any) error {
 	os.MkdirAll(filepath.Dir(path), 0o755)
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

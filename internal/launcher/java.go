@@ -1,4 +1,4 @@
-package main
+package launcher
 
 import (
 	"fmt"
@@ -87,7 +87,7 @@ func consoleJava(p string) string {
 
 func ensureJava(t *Task, v *VersionJSON, override string) (string, error) {
 	if override == "" {
-		override = store.Settings().JavaPath
+		override = Data.Settings().JavaPath
 	}
 	if override != "" {
 		if _, err := os.Stat(override); err == nil {
@@ -114,7 +114,7 @@ func ensureJava(t *Task, v *VersionJSON, override string) (string, error) {
 }
 
 func installRuntime(t *Task, component string) (string, error) {
-	home := store.SharedDir("runtimes", component)
+	home := Data.SharedDir("runtimes", component)
 	marker := filepath.Join(home, ".hypercube-complete")
 	if _, err := os.Stat(marker); err == nil {
 		bin := javaBinIn(home, false)

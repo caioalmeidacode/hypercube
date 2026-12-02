@@ -1,4 +1,4 @@
-package main
+package launcher
 
 import (
 	"archive/zip"
@@ -27,7 +27,7 @@ type VersionManifest struct {
 	Versions []ManifestVersion `json:"versions"`
 }
 
-func getManifest() (*VersionManifest, error) {
+func GetManifest() (*VersionManifest, error) {
 	var m VersionManifest
 	err := cachedJSON(versionManifestURL, "version_manifest_v2.json", 30*time.Minute, &m)
 	return &m, err
@@ -190,11 +190,11 @@ func fixMavenURL(u string) string {
 }
 
 func versionPath(id string) string {
-	return store.SharedDir("versions", id, id+".json")
+	return Data.SharedDir("versions", id, id+".json")
 }
 
 func fetchVanillaJSON(id string) error {
-	m, err := getManifest()
+	m, err := GetManifest()
 	if err != nil {
 		return err
 	}
@@ -214,7 +214,7 @@ func loadVersionRaw(id string) (*VersionJSON, error) {
 		}
 	}
 	var v VersionJSON
-	if err := readJSON(p, &v); err != nil {
+	if err := ReadJSON(p, &v); err != nil {
 		return nil, fmt.Errorf("lendo %s: %w", id, err)
 	}
 	return &v, nil
@@ -310,7 +310,7 @@ type ResolvedLib struct {
 }
 
 func resolveLibraries(v *VersionJSON) []ResolvedLib {
-	libDir := store.SharedDir("libraries")
+	libDir := Data.SharedDir("libraries")
 	var out []ResolvedLib
 	for _, l := range v.Libraries {
 		if !rulesAllow(l.Rules, nil) {
@@ -392,7 +392,7 @@ func clientJarPath(v *VersionJSON) string {
 	if id == "" {
 		id = v.ID
 	}
-	return store.SharedDir("versions", id, id+".jar")
+	return Data.SharedDir("versions", id, id+".jar")
 }
 
 type AssetIndex struct {
@@ -405,7 +405,7 @@ type AssetIndex struct {
 }
 
 func prepareAssets(t *Task, v *VersionJSON, gameDir string) (assetsRoot string, err error) {
-	assetsDir := store.SharedDir("assets")
+	assetsDir := Data.SharedDir("assets")
 	if v.AssetIndex == nil {
 		return assetsDir, nil
 	}
@@ -416,7 +416,7 @@ func prepareAssets(t *Task, v *VersionJSON, gameDir string) (assetsRoot string, 
 		}
 	}
 	var idx AssetIndex
-	if err := readJSON(idxPath, &idx); err != nil {
+	if err := ReadJSON(idxPath, &idx); err != nil {
 		return "", err
 	}
 	var dls []DL
@@ -442,7 +442,7 @@ func prepareAssets(t *Task, v *VersionJSON, gameDir string) (assetsRoot string, 
 				continue
 			}
 			src := filepath.Join(assetsDir, "objects", o.Hash[:2], o.Hash)
-			copyFile(src, dst)
+			CopyFile(src, dst)
 		}
 		if idx.Virtual {
 			return target, nil
@@ -451,7 +451,7 @@ func prepareAssets(t *Task, v *VersionJSON, gameDir string) (assetsRoot string, 
 	return assetsDir, nil
 }
 
-func copyFile(src, dst string) error {
+func CopyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -549,7 +549,7 @@ func prepareVersion(t *Task, versionID, gameDir string, javaOverride string) (*P
 	}
 	if v.Logging != nil && v.Logging.Client != nil && v.Logging.Client.File.URL != "" {
 		f := v.Logging.Client.File
-		p.LogConfig = store.SharedDir("assets", "log_configs", f.ID)
+		p.LogConfig = Data.SharedDir("assets", "log_configs", f.ID)
 		dls = append(dls, DL{URL: f.URL, Path: p.LogConfig, SHA1: f.SHA1, Size: f.Size})
 	}
 	if err := downloadAll(t, "Bibliotecas", dls); err != nil {
@@ -557,11 +557,11 @@ func prepareVersion(t *Task, versionID, gameDir string, javaOverride string) (*P
 	}
 
 	if v.inherited && !v.explicitJar {
-		own := store.SharedDir("versions", v.ID, v.ID+".jar")
+		own := Data.SharedDir("versions", v.ID, v.ID+".jar")
 		src, serr := os.Stat(p.ClientJar)
 		dst, derr := os.Stat(own)
 		if serr == nil && (derr != nil || dst.Size() != src.Size()) {
-			if err := copyFile(p.ClientJar, own); err != nil {
+			if err := CopyFile(p.ClientJar, own); err != nil {
 				return nil, fmt.Errorf("copiando o jar do jogo: %w", err)
 			}
 		}
@@ -573,7 +573,7 @@ func prepareVersion(t *Task, versionID, gameDir string, javaOverride string) (*P
 	if err != nil {
 		return nil, err
 	}
-	p.Natives = filepath.Join(store.InstanceDir(filepath.Base(filepath.Dir(gameDir))), "natives")
+	p.Natives = filepath.Join(Data.InstanceDir(filepath.Base(filepath.Dir(gameDir))), "natives")
 	t.Stage("Extraindo nativos", 0)
 	if err := extractNatives(p.Libs, p.Natives); err != nil {
 		return nil, err

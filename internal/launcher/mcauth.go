@@ -1,4 +1,4 @@
-package main
+package launcher
 
 import (
 	"encoding/json"
@@ -9,24 +9,26 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"hypercube/internal/server"
 )
 
 type GameIdentity struct {
 	Name, UUID, Token, UserType, XUID string
 }
 
-var errNeedAccount = errors.New("conecte sua conta Minecraft para jogar (Configurações → Conta Minecraft)")
+var ErrNeedAccount = errors.New("conecte sua conta Minecraft para jogar (Configurações → Conta Minecraft)")
 
 func gameIdentity(instID string) (GameIdentity, error) {
-	a := store.Settings().MCAccount
+	a := Data.Settings().MCAccount
 	if a == nil {
-		return GameIdentity{}, errNeedAccount
+		return GameIdentity{}, ErrNeedAccount
 	}
 	fresh, err := refreshMC(*a)
 	if err != nil {
 		var ne *NetError
 		if errors.As(err, &ne) {
-			appendLog(instID, "[Hypercube] Sem conexão para renovar a sessão ("+ne.Host+"). Abrindo em modo offline com a conta verificada "+a.Name+".")
+			AppendLog(instID, "[Hypercube] Sem conexão para renovar a sessão ("+ne.Host+"). Abrindo em modo offline com a conta verificada "+a.Name+".")
 			return GameIdentity{Name: a.Name, UUID: a.UUID, Token: "0", UserType: "legacy", XUID: "0"}, nil
 		}
 		return GameIdentity{}, fmt.Errorf("a sessão da conta Minecraft expirou, entre de novo em Configurações → Conta Minecraft (%v)", err)
@@ -54,6 +56,7 @@ func msForm(u string, form url.Values, v any) error {
 }
 
 var loginMu sync.Mutex
+
 var loginCancel chan struct{}
 
 type deviceCode struct {
@@ -67,7 +70,7 @@ type deviceCode struct {
 }
 
 func mcLoginStart() (*deviceCode, error) {
-	cid := strings.TrimSpace(store.Settings().MSClientID)
+	cid := strings.TrimSpace(Data.Settings().MSClientID)
 	if cid == "" {
 		return nil, fmt.Errorf("configure o Client ID do seu app do Azure primeiro")
 	}
@@ -137,25 +140,25 @@ func mcLoginPoll(cid string, dc deviceCode, cancel chan struct{}) {
 			continue
 		case "":
 		case "authorization_declined":
-			hub.Emit("mcaccount-error", "login cancelado na página da Microsoft")
+			Events.Emit("mcaccount-error", "login cancelado na página da Microsoft")
 			return
 		case "invalid_client", "unauthorized_client":
-			hub.Emit("mcaccount-error", "o app do Azure não permite este login: ative “Allow public client flows” em Authentication")
+			Events.Emit("mcaccount-error", "o app do Azure não permite este login: ative “Allow public client flows” em Authentication")
 			return
 		default:
-			hub.Emit("mcaccount-error", firstLine(tok.ErrorDesc))
+			Events.Emit("mcaccount-error", firstLine(tok.ErrorDesc))
 			return
 		}
 		acc, err := minecraftFromMS(tok)
 		if err != nil {
-			hub.Emit("mcaccount-error", err.Error())
+			Events.Emit("mcaccount-error", err.Error())
 			return
 		}
-		store.UpdateSettings(func(st *Settings) { st.MCAccount = &acc })
-		hub.Emit("mcaccount", publicSettings()["mcAccount"])
+		Data.UpdateSettings(func(st *Settings) { st.MCAccount = &acc })
+		Events.Emit("mcaccount", PublicSettings()["mcAccount"])
 		return
 	}
-	hub.Emit("mcaccount-error", "o código expirou, tente de novo")
+	Events.Emit("mcaccount-error", "o código expirou, tente de novo")
 }
 
 func minecraftFromMS(tok msToken) (MCAccount, error) {
@@ -265,7 +268,7 @@ func refreshMC(a MCAccount) (MCAccount, error) {
 	if time.Now().Unix() < a.ExpiresAt {
 		return a, nil
 	}
-	cid := store.Settings().MSClientID
+	cid := Data.Settings().MSClientID
 	var tok msToken
 	if err := msForm("https://login.microsoftonline.com/consumers/oauth2/v2.0/token", url.Values{
 		"grant_type": {"refresh_token"}, "client_id": {cid}, "refresh_token": {a.RefreshToken},
@@ -280,35 +283,35 @@ func refreshMC(a MCAccount) (MCAccount, error) {
 	if err != nil {
 		return a, err
 	}
-	store.UpdateSettings(func(st *Settings) { st.MCAccount = &n })
-	hub.Emit("mcaccount", publicSettings()["mcAccount"])
+	Data.UpdateSettings(func(st *Settings) { st.MCAccount = &n })
+	Events.Emit("mcaccount", PublicSettings()["mcAccount"])
 	return n, nil
 }
 
-func registerMCAuthAPI(handle func(string, http.HandlerFunc)) {
+func RegisterMCAuthAPI(handle func(string, http.HandlerFunc)) {
 	handle("POST /api/mc/login", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			ClientID string `json:"clientId"`
 		}
-		decode(r, &b)
+		server.Decode(r, &b)
 		if cid := strings.TrimSpace(b.ClientID); cid != "" {
-			store.UpdateSettings(func(st *Settings) { st.MSClientID = cid })
+			Data.UpdateSettings(func(st *Settings) { st.MSClientID = cid })
 		}
 		dc, err := mcLoginStart()
 		if err != nil {
-			writeErr(w, err)
+			server.WriteError(w, err)
 			return
 		}
-		writeJSONResp(w, map[string]any{"code": dc.UserCode, "url": dc.VerificationURI, "expires": dc.ExpiresIn})
+		server.WriteJSON(w, map[string]any{"code": dc.UserCode, "url": dc.VerificationURI, "expires": dc.ExpiresIn})
 	})
 	handle("POST /api/mc/cancel", func(w http.ResponseWriter, r *http.Request) {
 		mcLoginCancel()
-		writeJSONResp(w, map[string]bool{"ok": true})
+		server.WriteJSON(w, map[string]bool{"ok": true})
 	})
 	handle("DELETE /api/mc/account", func(w http.ResponseWriter, r *http.Request) {
-		store.UpdateSettings(func(st *Settings) { st.MCAccount = nil })
-		ps := publicSettings()
-		hub.Emit("mcaccount", ps["mcAccount"])
-		writeJSONResp(w, ps)
+		Data.UpdateSettings(func(st *Settings) { st.MCAccount = nil })
+		ps := PublicSettings()
+		Events.Emit("mcaccount", ps["mcAccount"])
+		server.WriteJSON(w, ps)
 	})
 }

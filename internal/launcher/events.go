@@ -1,14 +1,11 @@
-package main
+package launcher
 
 import (
 	"encoding/json"
-	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
 )
-
-var errNotFound = errors.New("não encontrado")
 
 type Event struct {
 	Type string `json:"type"`
@@ -22,7 +19,7 @@ type Hub struct {
 	lastSeen time.Time
 }
 
-var hub = &Hub{clients: map[chan []byte]struct{}{}}
+var Events = &Hub{clients: map[chan []byte]struct{}{}}
 
 func (h *Hub) Subscribe() chan []byte {
 	ch := make(chan []byte, 256)
@@ -38,6 +35,12 @@ func (h *Hub) Unsubscribe(ch chan []byte) {
 	delete(h.clients, ch)
 	h.lastSeen = time.Now()
 	h.mu.Unlock()
+}
+
+func (h *Hub) Idle() (bool, time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ever, time.Since(h.lastSeen)
 }
 
 func (h *Hub) Count() int {
@@ -83,7 +86,7 @@ var (
 )
 
 func NewTask(title, instance string) *Task {
-	t := &Task{ID: newID(), Title: title, Instance: instance, Status: "running"}
+	t := &Task{ID: NewID(), Title: title, Instance: instance, Status: "running"}
 	tasksMu.Lock()
 	tasks[t.ID] = t
 	tasksMu.Unlock()
@@ -132,7 +135,7 @@ func (t *Task) emit(force bool) {
 	}
 	t.lastEmit = time.Now()
 	t.mu.Unlock()
-	hub.Emit("task", t.snapshot())
+	Events.Emit("task", t.snapshot())
 }
 
 func (t *Task) Stage(detail string, total int64) {
@@ -152,7 +155,8 @@ func (t *Task) SetDetail(detail string) {
 }
 
 func (t *Task) AddTotal(n int64) { t.total.Add(n); t.emit(false) }
-func (t *Task) Add(n int64)      { t.done.Add(n); t.emit(false) }
+
+func (t *Task) Add(n int64) { t.done.Add(n); t.emit(false) }
 
 func (t *Task) Finish(err error) {
 	t.mu.Lock()

@@ -1,4 +1,4 @@
-package main
+package launcher
 
 import (
 	"encoding/json"
@@ -9,9 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"hypercube/internal/server"
 )
 
 const modrinthAPI = "https://api.modrinth.com/v2"
+
 const curseAPI = "https://api.curseforge.com/v1"
 
 type SearchHit struct {
@@ -54,7 +57,7 @@ func jsonArr(v []string) string {
 	return string(b)
 }
 
-func searchMods(source, q, mc, loader, sort string, offset int, projectType string) (*SearchResult, error) {
+func SearchMods(source, q, mc, loader, sort string, offset int, projectType string) (*SearchResult, error) {
 	if projectType == "" {
 		projectType = "mod"
 	}
@@ -125,7 +128,7 @@ func curseLoaderType(loader string) string {
 }
 
 func curseHeaders() (map[string]string, error) {
-	k := strings.TrimSpace(store.Settings().CurseForgeKey)
+	k := strings.TrimSpace(Data.Settings().CurseForgeKey)
 	if k == "" {
 		return nil, fmt.Errorf("adicione sua chave da API CurseForge nas configurações")
 	}
@@ -271,10 +274,10 @@ type InstallReq struct {
 	ProjectType string `json:"projectType"`
 }
 
-func installRemote(id string, req InstallReq) error {
-	inst, ok := store.Get(id)
+func InstallRemote(id string, req InstallReq) error {
+	inst, ok := Data.Get(id)
 	if !ok {
-		return errNotFound
+		return server.ErrNotFound
 	}
 	t := NewTask("Instalando mod", id)
 	visited := map[string]bool{}
@@ -285,16 +288,16 @@ func installRemote(id string, req InstallReq) error {
 		err = installModrinth(t, inst, req.ProjectID, req.VersionID, false, visited, req.ProjectType)
 	}
 	t.Finish(err)
-	hub.Emit("mods", id)
+	Events.Emit("mods", id)
 	return err
 }
 
 func targetDir(id, projectType string) string {
 	switch projectType {
 	case "resourcepack":
-		return filepath.Join(store.GameDir(id), "resourcepacks")
+		return filepath.Join(Data.GameDir(id), "resourcepacks")
 	case "shader":
-		return filepath.Join(store.GameDir(id), "shaderpacks")
+		return filepath.Join(Data.GameDir(id), "shaderpacks")
 	}
 	return modsDir(id)
 }
@@ -359,7 +362,7 @@ func installModrinth(t *Task, inst Instance, projectID, versionID string, dep bo
 	}
 	if ptype == "mod" {
 		removeOtherFilesOfProject(inst.ID, proj.ID, fname)
-		store.Update(inst.ID, func(in *Instance) error {
+		Data.Update(inst.ID, func(in *Instance) error {
 			cat := ""
 			if old := in.Mods[fname]; old != nil {
 				cat = old.Category
@@ -372,15 +375,15 @@ func installModrinth(t *Task, inst Instance, projectID, versionID string, dep bo
 			os.Remove(filepath.Join(modsDir(in.ID), fname+".disabled"))
 			return nil
 		})
-		inst, _ = store.Get(inst.ID)
+		inst, _ = Data.Get(inst.ID)
 		for _, d := range ver.Dependencies {
 			if d.DependencyType != "required" || d.ProjectID == "" {
 				continue
 			}
 			if err := installModrinth(t, inst, d.ProjectID, "", true, visited, "mod"); err != nil {
-				appendLog(inst.ID, "[Hypercube] dependência: "+err.Error())
+				AppendLog(inst.ID, "[Hypercube] dependência: "+err.Error())
 			}
-			inst, _ = store.Get(inst.ID)
+			inst, _ = Data.Get(inst.ID)
 		}
 	}
 	return nil
@@ -388,7 +391,7 @@ func installModrinth(t *Task, inst Instance, projectID, versionID string, dep bo
 
 func removeOtherFilesOfProject(id, projectID, keep string) {
 	files := listModFiles(id)
-	store.Update(id, func(in *Instance) error {
+	Data.Update(id, func(in *Instance) error {
 		for k, m := range in.Mods {
 			if k != keep && m.ProjectID == projectID {
 				if f, ok := files[k]; ok {
@@ -527,7 +530,7 @@ func installCurse(t *Task, inst Instance, projectID, fileID string, dep bool, vi
 		icon = mod.Data.Logo.ThumbnailURL
 	}
 	removeOtherFilesOfProject(inst.ID, projectID, file.FileName)
-	store.Update(inst.ID, func(in *Instance) error {
+	Data.Update(inst.ID, func(in *Instance) error {
 		cat := ""
 		if old := in.Mods[file.FileName]; old != nil {
 			cat = old.Category
@@ -538,21 +541,21 @@ func installCurse(t *Task, inst Instance, projectID, fileID string, dep bool, vi
 		in.activeList().Enabled[file.FileName] = true
 		return nil
 	})
-	inst, _ = store.Get(inst.ID)
+	inst, _ = Data.Get(inst.ID)
 	for _, d := range file.Dependencies {
 		if d.RelationType != 3 {
 			continue
 		}
 		if err := installCurse(t, inst, strconv.FormatInt(d.ModID, 10), "", true, visited, "mod"); err != nil {
-			appendLog(inst.ID, "[Hypercube] dependência: "+err.Error())
+			AppendLog(inst.ID, "[Hypercube] dependência: "+err.Error())
 		}
-		inst, _ = store.Get(inst.ID)
+		inst, _ = Data.Get(inst.ID)
 	}
 	return nil
 }
 
 func enrichFromModrinth(id string, keys []string) {
-	inst, ok := store.Get(id)
+	inst, ok := Data.Get(id)
 	if !ok {
 		return
 	}
@@ -588,7 +591,7 @@ func enrichFromModrinth(id string, keys []string) {
 			}
 		}
 	}
-	store.Update(id, func(in *Instance) error {
+	Data.Update(id, func(in *Instance) error {
 		for h, k := range hashToKey {
 			m := in.Mods[k]
 			if m == nil {
@@ -614,7 +617,7 @@ func enrichFromModrinth(id string, keys []string) {
 		}
 		return nil
 	})
-	hub.Emit("mods", id)
+	Events.Emit("mods", id)
 }
 
 type UpdateInfo struct {
@@ -624,10 +627,10 @@ type UpdateInfo struct {
 	FileName  string `json:"fileName"`
 }
 
-func checkUpdates(id string) ([]UpdateInfo, error) {
-	inst, ok := store.Get(id)
+func CheckUpdates(id string) ([]UpdateInfo, error) {
+	inst, ok := Data.Get(id)
 	if !ok {
-		return nil, errNotFound
+		return nil, server.ErrNotFound
 	}
 	hashToKey := map[string]string{}
 	var hashes []string
@@ -659,23 +662,23 @@ func checkUpdates(id string) ([]UpdateInfo, error) {
 	return out, nil
 }
 
-func updateMod(id, key, versionID string) error {
-	inst, ok := store.Get(id)
+func UpdateMod(id, key, versionID string) error {
+	inst, ok := Data.Get(id)
 	if !ok {
-		return errNotFound
+		return server.ErrNotFound
 	}
 	m := inst.Mods[key]
 	if m == nil || m.ProjectID == "" {
 		return fmt.Errorf("mod sem origem conhecida")
 	}
 	wasEnabled := inst.activeList().Enabled[key]
-	err := installRemote(id, InstallReq{Source: m.Source, ProjectID: m.ProjectID, VersionID: versionID})
+	err := InstallRemote(id, InstallReq{Source: m.Source, ProjectID: m.ProjectID, VersionID: versionID})
 	if err == nil && !wasEnabled {
 
-		inst, _ = store.Get(id)
+		inst, _ = Data.Get(id)
 		for k, mm := range inst.Mods {
 			if mm.ProjectID == m.ProjectID {
-				toggleMods(id, []string{k}, false)
+				ToggleMods(id, []string{k}, false)
 			}
 		}
 	}

@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package shell
 
 import (
 	"fmt"
@@ -10,7 +10,7 @@ import (
 	"runtime"
 )
 
-func hideWindow(cmd *exec.Cmd) {}
+func HideWindow(cmd *exec.Cmd) {}
 
 func opener() string {
 	if runtime.GOOS == "darwin" {
@@ -19,11 +19,13 @@ func opener() string {
 	return "xdg-open"
 }
 
-func openPath(p string)   { exec.Command(opener(), p).Start() }
-func openURL(u string)    { exec.Command(opener(), u).Start() }
-func revealFile(p string) { openPath(filepath.Dir(p)) }
+func OpenPath(p string) { exec.Command(opener(), p).Start() }
 
-func openWindow(root, url string, closed chan struct{}) {
+func OpenURL(u string) { exec.Command(opener(), u).Start() }
+
+func RevealFile(p string) { OpenPath(filepath.Dir(p)) }
+
+func OpenWindow(root, url string, closed chan struct{}) {
 	for _, b := range []string{"microsoft-edge", "google-chrome", "chromium", "chromium-browser", "brave-browser"} {
 		if p, err := exec.LookPath(b); err == nil {
 			cmd := exec.Command(p, "--app="+url, "--user-data-dir="+filepath.Join(root, "webview"),
@@ -39,12 +41,12 @@ func openWindow(root, url string, closed chan struct{}) {
 			}
 		}
 	}
-	openURL(url)
+	OpenURL(url)
 }
 
-func fatal(msg string) {
+func Fatal(msg string) {
 	fmt.Fprintln(os.Stderr, msg)
 	os.Exit(1)
 }
 
-func startIconFixer() {}
+func StartIconFixer() {}

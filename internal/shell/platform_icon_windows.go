@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package shell
 
 import (
 	"syscall"
@@ -85,4 +85,4 @@ func fixWindowIcons(stop <-chan struct{}) {
 	}
 }
 
-func startIconFixer() { go fixWindowIcons(nil) }
+func StartIconFixer() { go fixWindowIcons(nil) }
