@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"hypercube/internal/api"
-	"hypercube/internal/launcher"
+	"hypercube/internal/events"
+	"hypercube/internal/process"
 	"hypercube/internal/server"
 	"hypercube/internal/shell"
+	"hypercube/internal/store"
 	"hypercube/web"
 )
 
@@ -32,7 +34,7 @@ func main() {
 	os.MkdirAll(root, 0o755)
 
 	var prev shell.Session
-	if launcher.ReadJSON(filepath.Join(root, "session.json"), &prev) == nil && prev.Port > 0 {
+	if store.ReadJSON(filepath.Join(root, "session.json"), &prev) == nil && prev.Port > 0 {
 		c := http.Client{Timeout: 800 * time.Millisecond}
 		if resp, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/api/ping", prev.Port)); err == nil {
 			resp.Body.Close()
@@ -46,7 +48,7 @@ func main() {
 	}
 
 	var err error
-	launcher.Data, err = launcher.Open(root)
+	store.Default, err = store.Open(root)
 	if err != nil {
 		shell.Fatal("Não foi possível abrir a pasta de dados:\n" + err.Error())
 	}
@@ -72,7 +74,7 @@ func main() {
 		shell.Fatal("Não foi possível iniciar o servidor local:\n" + err.Error())
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	launcher.WriteJSON(filepath.Join(root, "session.json"), shell.Session{Port: port, Token: token})
+	store.WriteJSON(filepath.Join(root, "session.json"), shell.Session{Port: port, Token: token})
 
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
@@ -90,9 +92,9 @@ func main() {
 	start := time.Now()
 	for {
 		time.Sleep(2 * time.Second)
-		ever, idle := launcher.Events.Idle()
-		busy := launcher.RunningGames() > 0 || launcher.RunningTasks() > 0
-		if launcher.Events.Count() > 0 || busy {
+		ever, idle := events.Default.Idle()
+		busy := process.Count() > 0 || events.RunningTasks() > 0
+		if events.Default.Count() > 0 || busy {
 			continue
 		}
 		if !ever && time.Since(start) < 90*time.Second {

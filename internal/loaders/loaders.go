@@ -1,4 +1,4 @@
-package launcher
+package loaders
 
 import (
 	"archive/zip"
@@ -15,16 +15,14 @@ import (
 	"strings"
 	"time"
 
+	"hypercube/internal/download"
+	"hypercube/internal/events"
+	"hypercube/internal/minecraft"
 	"hypercube/internal/shell"
+	"hypercube/internal/store"
 )
 
-type LoaderVersion struct {
-	Version     string `json:"version"`
-	Stable      bool   `json:"stable"`
-	Recommended bool   `json:"recommended"`
-}
-
-func LoaderVersions(loader, mc string) ([]LoaderVersion, error) {
+func Versions(loader, mc string) ([]store.LoaderVersion, error) {
 	switch loader {
 	case "fabric":
 		return fabricLikeVersions("https://meta.fabricmc.net/v2/versions/loader/"+mc, "fabric_"+mc+".json")
@@ -35,29 +33,29 @@ func LoaderVersions(loader, mc string) ([]LoaderVersion, error) {
 	case "neoforge":
 		return neoforgeVersions(mc)
 	case "vanilla", "":
-		return []LoaderVersion{}, nil
+		return []store.LoaderVersion{}, nil
 	}
 	return nil, fmt.Errorf("loader desconhecido: %s", loader)
 }
 
-func fabricLikeVersions(url, cache string) ([]LoaderVersion, error) {
+func fabricLikeVersions(url, cache string) ([]store.LoaderVersion, error) {
 	var list []struct {
 		Loader struct {
 			Version string `json:"version"`
 			Stable  *bool  `json:"stable"`
 		} `json:"loader"`
 	}
-	if err := cachedJSON(url, cache, 20*time.Minute, &list); err != nil {
+	if err := download.CachedJSON(url, cache, 20*time.Minute, &list); err != nil {
 		return nil, err
 	}
-	out := []LoaderVersion{}
+	out := []store.LoaderVersion{}
 	rec := false
 	for _, l := range list {
 		stable := l.Loader.Stable == nil || *l.Loader.Stable
 		if strings.Contains(l.Loader.Version, "beta") || strings.Contains(l.Loader.Version, "pre") {
 			stable = false
 		}
-		lv := LoaderVersion{Version: l.Loader.Version, Stable: stable}
+		lv := store.LoaderVersion{Version: l.Loader.Version, Stable: stable}
 		if stable && !rec {
 			lv.Recommended = true
 			rec = true
@@ -116,14 +114,14 @@ func cmpVersion(a, b string) int {
 	return 0
 }
 
-func forgeVersions(mc string) ([]LoaderVersion, error) {
-	path := Data.CacheDir("meta", "forge_maven.xml")
+func forgeVersions(mc string) ([]store.LoaderVersion, error) {
+	path := store.Default.CacheDir("meta", "forge_maven.xml")
 	var data []byte
 	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < 30*time.Minute {
 		data, _ = os.ReadFile(path)
 	}
 	if data == nil {
-		d, err := doRequest("GET", "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml", nil, nil)
+		d, err := download.DoRequest("GET", "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml", nil, nil)
 		if err != nil {
 			d, _ = os.ReadFile(path)
 			if d == nil {
@@ -142,16 +140,16 @@ func forgeVersions(mc string) ([]LoaderVersion, error) {
 	var promos struct {
 		Promos map[string]string `json:"promos"`
 	}
-	cachedJSON("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json", "forge_promos.json", 30*time.Minute, &promos)
+	download.CachedJSON("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json", "forge_promos.json", 30*time.Minute, &promos)
 	rec := promos.Promos[mc+"-recommended"]
 	latest := promos.Promos[mc+"-latest"]
-	out := []LoaderVersion{}
+	out := []store.LoaderVersion{}
 	for _, v := range md.Versioning.Versions.Version {
 		if !strings.HasPrefix(v, mc+"-") {
 			continue
 		}
 		short := strings.TrimPrefix(v, mc+"-")
-		lv := LoaderVersion{Version: v, Stable: true}
+		lv := store.LoaderVersion{Version: v, Stable: true}
 		base := strings.TrimSuffix(short, "-"+mc)
 		if base == rec {
 			lv.Recommended = true
@@ -189,30 +187,30 @@ func neoforgeMC(v string) string {
 	return "1." + p[0] + "." + p[1]
 }
 
-func neoforgeVersions(mc string) ([]LoaderVersion, error) {
-	out := []LoaderVersion{}
+func neoforgeVersions(mc string) ([]store.LoaderVersion, error) {
+	out := []store.LoaderVersion{}
 	if mc == "1.20.1" {
 		var r struct {
 			Versions []string `json:"versions"`
 		}
-		if err := cachedJSON("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/forge", "neoforge_legacy.json", 30*time.Minute, &r); err != nil {
+		if err := download.CachedJSON("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/forge", "neoforge_legacy.json", 30*time.Minute, &r); err != nil {
 			return nil, err
 		}
 		for _, v := range r.Versions {
 			if strings.HasPrefix(v, "1.20.1-") {
-				out = append(out, LoaderVersion{Version: v, Stable: true})
+				out = append(out, store.LoaderVersion{Version: v, Stable: true})
 			}
 		}
 	} else {
 		var r struct {
 			Versions []string `json:"versions"`
 		}
-		if err := cachedJSON("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge", "neoforge.json", 30*time.Minute, &r); err != nil {
+		if err := download.CachedJSON("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge", "neoforge.json", 30*time.Minute, &r); err != nil {
 			return nil, err
 		}
 		for _, v := range r.Versions {
 			if neoforgeMC(v) == mc {
-				out = append(out, LoaderVersion{Version: v, Stable: !strings.Contains(v, "beta") && !strings.Contains(v, "alpha")})
+				out = append(out, store.LoaderVersion{Version: v, Stable: !strings.Contains(v, "beta") && !strings.Contains(v, "alpha")})
 			}
 		}
 	}
@@ -235,7 +233,7 @@ func neoforgeVersions(mc string) ([]LoaderVersion, error) {
 	return out, nil
 }
 
-func installLoader(t *Task, mc, loader, lv string) (string, error) {
+func Install(t *events.Task, mc, loader, lv string) (string, error) {
 	switch loader {
 	case "", "vanilla":
 		return mc, nil
@@ -258,9 +256,9 @@ func installLoader(t *Task, mc, loader, lv string) (string, error) {
 	return "", fmt.Errorf("loader desconhecido: %s", loader)
 }
 
-func installFabricLike(t *Task, url string) (string, error) {
+func installFabricLike(t *events.Task, url string) (string, error) {
 	t.Stage("Baixando perfil do loader", 0)
-	data, err := doRequest("GET", url, nil, nil)
+	data, err := download.DoRequest("GET", url, nil, nil)
 	if err != nil {
 		return "", err
 	}
@@ -270,7 +268,7 @@ func installFabricLike(t *Task, url string) (string, error) {
 	if err := json.Unmarshal(data, &v); err != nil || v.ID == "" {
 		return "", fmt.Errorf("perfil do loader inválido")
 	}
-	p := versionPath(v.ID)
+	p := minecraft.VersionPath(v.ID)
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := os.WriteFile(p, data, 0o644); err != nil {
 		return "", err
@@ -292,10 +290,10 @@ func readZipFile(zr *zip.Reader, name string) ([]byte, error) {
 	return nil, os.ErrNotExist
 }
 
-func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
-	installer := Data.CacheDir("installers", fileName)
+func installForgeLike(t *events.Task, mc, url, fileName string) (string, error) {
+	installer := store.Default.CacheDir("installers", fileName)
 	t.Stage("Baixando instalador", 0)
-	if err := downloadFile(DL{URL: url, Path: installer}, nil); err != nil {
+	if err := download.File(download.DL{URL: url, Path: installer}, nil); err != nil {
 		return "", err
 	}
 	data, err := os.ReadFile(installer)
@@ -341,14 +339,14 @@ func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
 		if _, ok := viMap["jar"]; !ok {
 			viMap["jar"] = mc
 		}
-		if err := WriteJSON(versionPath(id), viMap); err != nil {
+		if err := store.WriteJSON(minecraft.VersionPath(id), viMap); err != nil {
 			return "", err
 		}
 		uni, err := readZipFile(zr, prof.Install.FilePath)
 		if err != nil {
 			return "", fmt.Errorf("universal jar ausente no instalador")
 		}
-		dst := Data.SharedDir("libraries", filepath.FromSlash(mavenPath(prof.Install.Path)))
+		dst := store.Default.SharedDir("libraries", filepath.FromSlash(minecraft.MavenPath(prof.Install.Path)))
 		os.MkdirAll(filepath.Dir(dst), 0o755)
 		if err := os.WriteFile(dst, uni, 0o644); err != nil {
 			return "", err
@@ -368,7 +366,7 @@ func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
 		vj.ID = prof.Version
 	}
 
-	if _, err := os.Stat(versionPath(vj.ID)); err == nil {
+	if _, err := os.Stat(minecraft.VersionPath(vj.ID)); err == nil {
 		if ok, _ := forgeLibsPresent(vj.ID); ok {
 			return vj.ID, nil
 		}
@@ -377,11 +375,11 @@ func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
 	if _, err := prepareVanillaForInstaller(t, mc); err != nil {
 		return "", err
 	}
-	java, err := javaForMC(t, mc)
+	java, err := minecraft.JavaForMC(t, mc)
 	if err != nil {
 		return "", err
 	}
-	root := Data.SharedDir()
+	root := store.Default.SharedDir()
 	lp := filepath.Join(root, "launcher_profiles.json")
 	if _, err := os.Stat(lp); err != nil {
 		os.WriteFile(lp, []byte(`{"profiles":{},"selectedProfile":"","clientToken":"hypercube"}`), 0o644)
@@ -390,7 +388,7 @@ func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
 	var lastOut string
 	for _, flag := range []string{"--installClient", "--install-client"} {
 		cmd := exec.Command(java, "-jar", installer, flag, root)
-		cmd.Dir = Data.CacheDir("installers")
+		cmd.Dir = store.Default.CacheDir("installers")
 		shell.HideWindow(cmd)
 		var buf bytes.Buffer
 		pw := &lineWriter{fn: func(line string) {
@@ -408,7 +406,7 @@ func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
 		pw.Flush()
 		lastOut = buf.String()
 		if err == nil {
-			if _, serr := os.Stat(versionPath(vj.ID)); serr == nil {
+			if _, serr := os.Stat(minecraft.VersionPath(vj.ID)); serr == nil {
 				return vj.ID, nil
 			}
 
@@ -428,7 +426,7 @@ func installForgeLike(t *Task, mc, url, fileName string) (string, error) {
 }
 
 func findInstalledVersion(id string) string {
-	entries, _ := os.ReadDir(Data.SharedDir("versions"))
+	entries, _ := os.ReadDir(store.Default.SharedDir("versions"))
 	for _, e := range entries {
 		if strings.EqualFold(e.Name(), id) {
 			return e.Name()
@@ -438,11 +436,11 @@ func findInstalledVersion(id string) string {
 }
 
 func forgeLibsPresent(id string) (bool, error) {
-	v, err := loadVersion(id)
+	v, err := minecraft.LoadVersion(id)
 	if err != nil {
 		return false, err
 	}
-	for _, l := range resolveLibraries(v) {
+	for _, l := range minecraft.ResolveLibraries(v) {
 		if _, err := os.Stat(l.Path); err != nil {
 			return false, nil
 		}
@@ -450,19 +448,23 @@ func forgeLibsPresent(id string) (bool, error) {
 	return true, nil
 }
 
-func prepareVanillaForInstaller(t *Task, mc string) (*VersionJSON, error) {
-	v, err := loadVersion(mc)
+func prepareVanillaForInstaller(t *events.Task, mc string) (*minecraft.VersionJSON, error) {
+	v, err := minecraft.LoadVersion(mc)
 	if err != nil {
 		return nil, err
 	}
-	var dls []DL
+	var dls []download.DL
 	if c, ok := v.Downloads["client"]; ok {
-		dls = append(dls, DL{URL: c.URL, Path: clientJarPath(v), SHA1: c.SHA1, Size: c.Size})
+		dls = append(dls, download.DL{URL: c.URL, Path: minecraft.ClientJarPath(v), SHA1: c.SHA1, Size: c.Size})
 	}
-	for _, l := range resolveLibraries(v) {
+	for _, l := range minecraft.ResolveLibraries(v) {
 		dls = append(dls, l.DL)
 	}
-	return v, downloadAll(t, "Minecraft "+mc, dls)
+	return v, download.All(t, "Minecraft "+mc, dls)
+}
+
+func NewLineWriter(fn func(string)) *lineWriter {
+	return &lineWriter{fn: fn}
 }
 
 type lineWriter struct {

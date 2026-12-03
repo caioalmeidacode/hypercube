@@ -1,4 +1,4 @@
-package launcher
+package store
 
 import (
 	"crypto/rand"
@@ -9,8 +9,6 @@ import (
 	"sort"
 	"sync"
 	"time"
-
-	"hypercube/internal/server"
 )
 
 type legacyAccount struct {
@@ -106,7 +104,7 @@ type Store struct {
 	instances map[string]*Instance
 }
 
-var Data *Store
+var Default *Store
 
 func NewID() string {
 	b := make([]byte, 8)
@@ -149,7 +147,7 @@ func Open(root string) (*Store, error) {
 		s.saveSettingsLocked()
 	}
 	if s.settings.Profile.Name != "" {
-		s.settings.Profile.UUID = offlineUUID(s.settings.Profile.Name)
+		s.settings.Profile.UUID = OfflineUUID(s.settings.Profile.Name)
 	}
 	entries, _ := os.ReadDir(filepath.Join(root, "instances"))
 	for _, e := range entries {
@@ -158,14 +156,14 @@ func Open(root string) (*Store, error) {
 		}
 		var inst Instance
 		if ReadJSON(filepath.Join(root, "instances", e.Name(), "instance.json"), &inst) == nil && inst.ID != "" {
-			inst.normalize()
+			inst.Normalize()
 			s.instances[inst.ID] = &inst
 		}
 	}
 	return s, nil
 }
 
-func (in *Instance) normalize() {
+func (in *Instance) Normalize() {
 	if in.Mods == nil {
 		in.Mods = map[string]*ModMeta{}
 	}
@@ -191,7 +189,7 @@ func (in *Instance) normalize() {
 	}
 }
 
-func (in *Instance) activeList() *Modlist {
+func (in *Instance) ActiveList() *Modlist {
 	for i := range in.Modlists {
 		if in.Modlists[i].ID == in.ActiveModlist {
 			return &in.Modlists[i]
@@ -220,7 +218,7 @@ func (s *Store) Update(id string, fn func(in *Instance) error) error {
 	defer s.mu.Unlock()
 	in, ok := s.instances[id]
 	if !ok {
-		return server.ErrNotFound
+		return ErrNotFound
 	}
 	if err := fn(in); err != nil {
 		return err
@@ -242,7 +240,7 @@ func (in *Instance) clone() Instance {
 	b, _ := json.Marshal(in)
 	var c Instance
 	json.Unmarshal(b, &c)
-	c.normalize()
+	c.Normalize()
 	return c
 }
 
@@ -272,7 +270,7 @@ func (s *Store) List() []Instance {
 func (s *Store) Add(in *Instance) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	in.normalize()
+	in.Normalize()
 	if in.Created == 0 {
 		in.Created = time.Now().Unix()
 	}
@@ -311,7 +309,7 @@ func (s *Store) Profile() (Profile, bool) {
 	return p, p.Name != ""
 }
 
-func (s *Store) reloadInstances() {
+func (s *Store) ReloadInstances() {
 	entries, _ := os.ReadDir(filepath.Join(s.Root, "instances"))
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -324,7 +322,7 @@ func (s *Store) reloadInstances() {
 		}
 		var inst Instance
 		if ReadJSON(filepath.Join(s.Root, "instances", e.Name(), "instance.json"), &inst) == nil && inst.ID == e.Name() {
-			inst.normalize()
+			inst.Normalize()
 			s.instances[inst.ID] = &inst
 		}
 	}

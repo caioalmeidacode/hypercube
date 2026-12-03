@@ -1,4 +1,4 @@
-package launcher
+package minecraft
 
 import (
 	"archive/zip"
@@ -10,6 +10,10 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"hypercube/internal/download"
+	"hypercube/internal/events"
+	"hypercube/internal/store"
 )
 
 const versionManifestURL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
@@ -29,7 +33,7 @@ type VersionManifest struct {
 
 func GetManifest() (*VersionManifest, error) {
 	var m VersionManifest
-	err := cachedJSON(versionManifestURL, "version_manifest_v2.json", 30*time.Minute, &m)
+	err := download.CachedJSON(versionManifestURL, "version_manifest_v2.json", 30*time.Minute, &m)
 	return &m, err
 }
 
@@ -120,7 +124,7 @@ func mcOSName() string {
 	}
 }
 
-func rulesAllow(rules []Rule, features map[string]bool) bool {
+func RulesAllow(rules []Rule, features map[string]bool) bool {
 	if len(rules) == 0 {
 		return true
 	}
@@ -153,7 +157,7 @@ func rulesAllow(rules []Rule, features map[string]bool) bool {
 	return allowed
 }
 
-func mavenPath(coord string) string {
+func MavenPath(coord string) string {
 	ext := "jar"
 	if i := strings.Index(coord, "@"); i >= 0 {
 		ext = coord[i+1:]
@@ -189,8 +193,8 @@ func fixMavenURL(u string) string {
 	return u
 }
 
-func versionPath(id string) string {
-	return Data.SharedDir("versions", id, id+".json")
+func VersionPath(id string) string {
+	return store.Default.SharedDir("versions", id, id+".json")
 }
 
 func fetchVanillaJSON(id string) error {
@@ -200,27 +204,27 @@ func fetchVanillaJSON(id string) error {
 	}
 	for _, v := range m.Versions {
 		if v.ID == id {
-			return downloadFile(DL{URL: v.URL, Path: versionPath(id), SHA1: v.SHA1}, nil)
+			return download.File(download.DL{URL: v.URL, Path: VersionPath(id), SHA1: v.SHA1}, nil)
 		}
 	}
 	return fmt.Errorf("versão %s não existe no manifesto da Mojang", id)
 }
 
 func loadVersionRaw(id string) (*VersionJSON, error) {
-	p := versionPath(id)
+	p := VersionPath(id)
 	if _, err := os.Stat(p); err != nil {
 		if err := fetchVanillaJSON(id); err != nil {
 			return nil, err
 		}
 	}
 	var v VersionJSON
-	if err := ReadJSON(p, &v); err != nil {
+	if err := store.ReadJSON(p, &v); err != nil {
 		return nil, fmt.Errorf("lendo %s: %w", id, err)
 	}
 	return &v, nil
 }
 
-func loadVersion(id string) (*VersionJSON, error) {
+func LoadVersion(id string) (*VersionJSON, error) {
 	v, err := loadVersionRaw(id)
 	if err != nil {
 		return nil, err
@@ -232,7 +236,7 @@ func loadVersion(id string) (*VersionJSON, error) {
 		}
 		return v, nil
 	}
-	parent, err := loadVersion(v.InheritsFrom)
+	parent, err := LoadVersion(v.InheritsFrom)
 	if err != nil {
 		return nil, err
 	}
@@ -303,17 +307,17 @@ func loadVersion(id string) (*VersionJSON, error) {
 }
 
 type ResolvedLib struct {
-	DL
+	download.DL
 	Native    bool
 	Exclude   []string
 	Classpath bool
 }
 
-func resolveLibraries(v *VersionJSON) []ResolvedLib {
-	libDir := Data.SharedDir("libraries")
+func ResolveLibraries(v *VersionJSON) []ResolvedLib {
+	libDir := store.Default.SharedDir("libraries")
 	var out []ResolvedLib
 	for _, l := range v.Libraries {
-		if !rulesAllow(l.Rules, nil) {
+		if !RulesAllow(l.Rules, nil) {
 			continue
 		}
 
@@ -325,15 +329,15 @@ func resolveLibraries(v *VersionJSON) []ResolvedLib {
 			if art != nil {
 				path := art.Path
 				if path == "" {
-					path = mavenPath(l.Name)
+					path = MavenPath(l.Name)
 				}
 				out = append(out, ResolvedLib{
-					DL:        DL{URL: art.URL, Path: filepath.Join(libDir, filepath.FromSlash(path)), SHA1: art.SHA1, Size: art.Size},
+					DL:        download.DL{URL: art.URL, Path: filepath.Join(libDir, filepath.FromSlash(path)), SHA1: art.SHA1, Size: art.Size},
 					Classpath: true,
 					Native:    strings.Contains(l.Name, ":natives-"),
 				})
 			} else if l.Natives == nil {
-				path := mavenPath(l.Name)
+				path := MavenPath(l.Name)
 				base := l.URL
 				if base == "" {
 					base = "https://libraries.minecraft.net/"
@@ -342,7 +346,7 @@ func resolveLibraries(v *VersionJSON) []ResolvedLib {
 					base += "/"
 				}
 				out = append(out, ResolvedLib{
-					DL:        DL{URL: fixMavenURL(base + path), Path: filepath.Join(libDir, filepath.FromSlash(path)), SHA1: l.SHA1, Size: l.Size, Optional: l.SHA1 == ""},
+					DL:        download.DL{URL: fixMavenURL(base + path), Path: filepath.Join(libDir, filepath.FromSlash(path)), SHA1: l.SHA1, Size: l.Size, Optional: l.SHA1 == ""},
 					Classpath: true,
 					Native:    strings.Contains(l.Name, ":natives-"),
 				})
@@ -367,13 +371,13 @@ func resolveLibraries(v *VersionJSON) []ResolvedLib {
 				if a, ok := l.Downloads.Classifiers[cls]; ok {
 					path := a.Path
 					if path == "" {
-						path = mavenPath(l.Name + ":" + cls)
+						path = MavenPath(l.Name + ":" + cls)
 					}
-					out = append(out, ResolvedLib{DL: DL{URL: a.URL, Path: filepath.Join(libDir, filepath.FromSlash(path)), SHA1: a.SHA1, Size: a.Size}, Native: true, Exclude: ex})
+					out = append(out, ResolvedLib{DL: download.DL{URL: a.URL, Path: filepath.Join(libDir, filepath.FromSlash(path)), SHA1: a.SHA1, Size: a.Size}, Native: true, Exclude: ex})
 					continue
 				}
 			}
-			path := mavenPath(l.Name + ":" + cls)
+			path := MavenPath(l.Name + ":" + cls)
 			base := l.URL
 			if base == "" {
 				base = "https://libraries.minecraft.net/"
@@ -381,18 +385,18 @@ func resolveLibraries(v *VersionJSON) []ResolvedLib {
 			if !strings.HasSuffix(base, "/") {
 				base += "/"
 			}
-			out = append(out, ResolvedLib{DL: DL{URL: fixMavenURL(base + path), Path: filepath.Join(libDir, filepath.FromSlash(path))}, Native: true, Exclude: ex})
+			out = append(out, ResolvedLib{DL: download.DL{URL: fixMavenURL(base + path), Path: filepath.Join(libDir, filepath.FromSlash(path))}, Native: true, Exclude: ex})
 		}
 	}
 	return out
 }
 
-func clientJarPath(v *VersionJSON) string {
+func ClientJarPath(v *VersionJSON) string {
 	id := v.jarID
 	if id == "" {
 		id = v.ID
 	}
-	return Data.SharedDir("versions", id, id+".jar")
+	return store.Default.SharedDir("versions", id, id+".jar")
 }
 
 type AssetIndex struct {
@@ -404,31 +408,31 @@ type AssetIndex struct {
 	MapToResources bool `json:"map_to_resources"`
 }
 
-func prepareAssets(t *Task, v *VersionJSON, gameDir string) (assetsRoot string, err error) {
-	assetsDir := Data.SharedDir("assets")
+func prepareAssets(t *events.Task, v *VersionJSON, gameDir string) (assetsRoot string, err error) {
+	assetsDir := store.Default.SharedDir("assets")
 	if v.AssetIndex == nil {
 		return assetsDir, nil
 	}
 	idxPath := filepath.Join(assetsDir, "indexes", v.AssetIndex.ID+".json")
-	if err := downloadFile(DL{URL: v.AssetIndex.URL, Path: idxPath, SHA1: v.AssetIndex.SHA1}, nil); err != nil {
+	if err := download.File(download.DL{URL: v.AssetIndex.URL, Path: idxPath, SHA1: v.AssetIndex.SHA1}, nil); err != nil {
 		if _, serr := os.Stat(idxPath); serr != nil {
 			return "", err
 		}
 	}
 	var idx AssetIndex
-	if err := ReadJSON(idxPath, &idx); err != nil {
+	if err := store.ReadJSON(idxPath, &idx); err != nil {
 		return "", err
 	}
-	var dls []DL
+	var dls []download.DL
 	for _, o := range idx.Objects {
 		h := o.Hash
-		dls = append(dls, DL{
+		dls = append(dls, download.DL{
 			URL:  "https://resources.download.minecraft.net/" + h[:2] + "/" + h,
 			Path: filepath.Join(assetsDir, "objects", h[:2], h),
 			SHA1: h, Size: o.Size,
 		})
 	}
-	if err := downloadAll(t, "Assets", dls); err != nil {
+	if err := download.All(t, "Assets", dls); err != nil {
 		return "", err
 	}
 	if idx.Virtual || idx.MapToResources {
@@ -528,36 +532,36 @@ type Prepared struct {
 	LogConfig  string
 }
 
-func prepareVersion(t *Task, versionID, gameDir string, javaOverride string) (*Prepared, error) {
+func PrepareVersion(t *events.Task, versionID, gameDir string, javaOverride string) (*Prepared, error) {
 	t.Stage("Lendo versão "+versionID, 0)
-	v, err := loadVersion(versionID)
+	v, err := LoadVersion(versionID)
 	if err != nil {
 		return nil, err
 	}
 	p := &Prepared{Version: v}
 
-	var dls []DL
+	var dls []download.DL
 	if c, ok := v.Downloads["client"]; ok {
-		p.ClientJar = clientJarPath(v)
-		dls = append(dls, DL{URL: c.URL, Path: p.ClientJar, SHA1: c.SHA1, Size: c.Size})
+		p.ClientJar = ClientJarPath(v)
+		dls = append(dls, download.DL{URL: c.URL, Path: p.ClientJar, SHA1: c.SHA1, Size: c.Size})
 	} else {
-		p.ClientJar = clientJarPath(v)
+		p.ClientJar = ClientJarPath(v)
 	}
-	p.Libs = resolveLibraries(v)
+	p.Libs = ResolveLibraries(v)
 	for _, l := range p.Libs {
 		dls = append(dls, l.DL)
 	}
 	if v.Logging != nil && v.Logging.Client != nil && v.Logging.Client.File.URL != "" {
 		f := v.Logging.Client.File
-		p.LogConfig = Data.SharedDir("assets", "log_configs", f.ID)
-		dls = append(dls, DL{URL: f.URL, Path: p.LogConfig, SHA1: f.SHA1, Size: f.Size})
+		p.LogConfig = store.Default.SharedDir("assets", "log_configs", f.ID)
+		dls = append(dls, download.DL{URL: f.URL, Path: p.LogConfig, SHA1: f.SHA1, Size: f.Size})
 	}
-	if err := downloadAll(t, "Bibliotecas", dls); err != nil {
+	if err := download.All(t, "Bibliotecas", dls); err != nil {
 		return nil, err
 	}
 
 	if v.inherited && !v.explicitJar {
-		own := Data.SharedDir("versions", v.ID, v.ID+".jar")
+		own := store.Default.SharedDir("versions", v.ID, v.ID+".jar")
 		src, serr := os.Stat(p.ClientJar)
 		dst, derr := os.Stat(own)
 		if serr == nil && (derr != nil || dst.Size() != src.Size()) {
@@ -573,7 +577,7 @@ func prepareVersion(t *Task, versionID, gameDir string, javaOverride string) (*P
 	if err != nil {
 		return nil, err
 	}
-	p.Natives = filepath.Join(Data.InstanceDir(filepath.Base(filepath.Dir(gameDir))), "natives")
+	p.Natives = filepath.Join(store.Default.InstanceDir(filepath.Base(filepath.Dir(gameDir))), "natives")
 	t.Stage("Extraindo nativos", 0)
 	if err := extractNatives(p.Libs, p.Natives); err != nil {
 		return nil, err

@@ -65,8 +65,17 @@ Mojang requires every third-party launcher to use its own Azure application.
 | `cmd/hypercube/` | Entry point: flags, wiring, window lifetime; Windows resources (`rsrc_windows_amd64.syso`) |
 | `internal/app/` | Version |
 | `internal/api/` | HTTP routes |
-| `internal/launcher/` | Instances and settings, tasks and the event hub, downloads, versions, runtimes, game launch and logs, Fabric, Quilt, Forge and NeoForge installation, jar metadata, mod lists, Modrinth and CurseForge, local profile, backups and Microsoft sign-in |
-| `internal/server/` | Local listener, request decoding, JSON responses and shared errors |
+| `internal/store/` | Instances, settings and profile data on disk |
+| `internal/events/` | Event hub and tasks |
+| `internal/process/` | Running games, game logs and instance updates |
+| `internal/download/` | HTTP requests, cached JSON and parallel downloads |
+| `internal/minecraft/` | Game versions, libraries, assets and Java runtimes |
+| `internal/loaders/` | Fabric, Quilt, Forge and NeoForge installation |
+| `internal/launch/` | Instance install, game launch and log4j output |
+| `internal/mods/` | Jar metadata, mod lists, categories, Modrinth and CurseForge |
+| `internal/profile/` | Local profile and `.hcbackup` export and import |
+| `internal/auth/` | Microsoft and Minecraft sign-in |
+| `internal/server/` | Local listener, request decoding and JSON responses |
 | `internal/shell/` | Data folder, app window, icon and dialogs |
 | `web/` | Embedded interface |
 | `assets/` | Icon sources |

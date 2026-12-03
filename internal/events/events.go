@@ -1,10 +1,12 @@
-package launcher
+package events
 
 import (
 	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"hypercube/internal/store"
 )
 
 type Event struct {
@@ -19,7 +21,7 @@ type Hub struct {
 	lastSeen time.Time
 }
 
-var Events = &Hub{clients: map[chan []byte]struct{}{}}
+var Default = &Hub{clients: map[chan []byte]struct{}{}}
 
 func (h *Hub) Subscribe() chan []byte {
 	ch := make(chan []byte, 256)
@@ -86,7 +88,7 @@ var (
 )
 
 func NewTask(title, instance string) *Task {
-	t := &Task{ID: NewID(), Title: title, Instance: instance, Status: "running"}
+	t := &Task{ID: store.NewID(), Title: title, Instance: instance, Status: "running"}
 	tasksMu.Lock()
 	tasks[t.ID] = t
 	tasksMu.Unlock()
@@ -135,7 +137,7 @@ func (t *Task) emit(force bool) {
 	}
 	t.lastEmit = time.Now()
 	t.mu.Unlock()
-	Events.Emit("task", t.snapshot())
+	Default.Emit("task", t.snapshot())
 }
 
 func (t *Task) Stage(detail string, total int64) {

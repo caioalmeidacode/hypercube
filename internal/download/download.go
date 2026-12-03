@@ -1,4 +1,4 @@
-package launcher
+package download
 
 import (
 	"bytes"
@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"hypercube/internal/app"
+	"hypercube/internal/events"
+	"hypercube/internal/store"
 )
 
 const userAgent = "Hypercube/" + app.Version + " (minecraft launcher)"
@@ -67,7 +69,7 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("HTTP %d em %s", e.Status, host)
 }
 
-func doRequest(method, url string, body any, headers map[string]string) ([]byte, error) {
+func DoRequest(method, url string, body any, headers map[string]string) ([]byte, error) {
 	var rd io.Reader
 	if body != nil {
 		switch b := body.(type) {
@@ -114,24 +116,24 @@ func doRequest(method, url string, body any, headers map[string]string) ([]byte,
 	return data, nil
 }
 
-func getJSON(url string, v any, headers ...map[string]string) error {
+func GetJSON(url string, v any, headers ...map[string]string) error {
 	var h map[string]string
 	if len(headers) > 0 {
 		h = headers[0]
 	}
-	data, err := doRequest("GET", url, nil, h)
+	data, err := DoRequest("GET", url, nil, h)
 	if err != nil {
 		return err
 	}
 	return json.Unmarshal(data, v)
 }
 
-func postJSON(url string, body any, v any, headers ...map[string]string) error {
+func PostJSON(url string, body any, v any, headers ...map[string]string) error {
 	var h map[string]string
 	if len(headers) > 0 {
 		h = headers[0]
 	}
-	data, err := doRequest("POST", url, body, h)
+	data, err := DoRequest("POST", url, body, h)
 	if err != nil {
 		return err
 	}
@@ -141,16 +143,16 @@ func postJSON(url string, body any, v any, headers ...map[string]string) error {
 	return json.Unmarshal(data, v)
 }
 
-func cachedJSON(url, cacheName string, maxAge time.Duration, v any) error {
-	path := Data.CacheDir("meta", cacheName)
+func CachedJSON(url, cacheName string, maxAge time.Duration, v any) error {
+	path := store.Default.CacheDir("meta", cacheName)
 	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < maxAge {
-		if ReadJSON(path, v) == nil {
+		if store.ReadJSON(path, v) == nil {
 			return nil
 		}
 	}
-	data, err := doRequest("GET", url, nil, nil)
+	data, err := DoRequest("GET", url, nil, nil)
 	if err != nil {
-		if ReadJSON(path, v) == nil {
+		if store.ReadJSON(path, v) == nil {
 			return nil
 		}
 		return err
@@ -200,7 +202,7 @@ func (d DL) needsDownload() bool {
 	return st.Size() == 0
 }
 
-func downloadFile(d DL, onBytes func(int64)) error {
+func File(d DL, onBytes func(int64)) error {
 	var lastErr error
 	for attempt := 0; attempt < 4; attempt++ {
 		if attempt > 0 {
@@ -281,7 +283,7 @@ func downloadOnce(d DL, onBytes func(int64)) error {
 	return os.Rename(tmp, d.Path)
 }
 
-func downloadAll(t *Task, label string, items []DL) error {
+func All(t *events.Task, label string, items []DL) error {
 	var pending []DL
 	seen := map[string]bool{}
 	for _, d := range items {
@@ -307,7 +309,7 @@ func downloadAll(t *Task, label string, items []DL) error {
 			t.Stage(fmt.Sprintf("%s · %d arquivos", label, len(pending)), int64(len(pending)))
 		}
 	}
-	workers := Data.Settings().Concurrency
+	workers := store.Default.Settings().Concurrency
 	if workers > len(pending) {
 		workers = len(pending)
 	}
@@ -324,7 +326,7 @@ func downloadAll(t *Task, label string, items []DL) error {
 				if t != nil && total > 0 {
 					cb = t.Add
 				}
-				err := downloadFile(d, cb)
+				err := File(d, cb)
 				if t != nil && total <= 0 {
 					t.Add(1)
 				}

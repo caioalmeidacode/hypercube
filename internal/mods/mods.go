@@ -1,4 +1,4 @@
-package launcher
+package mods
 
 import (
 	"archive/zip"
@@ -19,7 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"hypercube/internal/server"
+	"hypercube/internal/minecraft"
+	"hypercube/internal/process"
+	"hypercube/internal/store"
 )
 
 type JarMeta struct {
@@ -236,7 +238,7 @@ func storeIcon(img []byte, name string) (string, bool) {
 		ext = ".png"
 	}
 	file := hex.EncodeToString(h[:]) + ext
-	dst := Data.CacheDir("icons", file)
+	dst := store.Default.CacheDir("icons", file)
 	if _, err := os.Stat(dst); err != nil {
 		os.MkdirAll(filepath.Dir(dst), 0o755)
 		os.WriteFile(dst, img, 0o644)
@@ -430,13 +432,13 @@ type ModInfo struct {
 	Dependency  bool     `json:"dependency"`
 }
 
-func modsDir(id string) string { return filepath.Join(Data.GameDir(id), "mods") }
+func Dir(id string) string { return filepath.Join(store.Default.GameDir(id), "mods") }
 
 func modKey(file string) string { return strings.TrimSuffix(file, ".disabled") }
 
-func listModFiles(id string) map[string]string {
+func ListFiles(id string) map[string]string {
 	out := map[string]string{}
-	entries, _ := os.ReadDir(modsDir(id))
+	entries, _ := os.ReadDir(Dir(id))
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -450,25 +452,25 @@ func listModFiles(id string) map[string]string {
 	return out
 }
 
-func ScanMods(id string) ([]ModInfo, error) {
-	files := listModFiles(id)
+func Scan(id string) ([]ModInfo, error) {
+	files := ListFiles(id)
 	var out []ModInfo
 	var needLookup []string
 	jars := map[string]JarMeta{}
 	sizes := map[string]int64{}
 	for key, file := range files {
-		path := filepath.Join(modsDir(id), file)
+		path := filepath.Join(Dir(id), file)
 		jars[key], _ = readJar(path)
 		if st, err := os.Stat(path); err == nil {
 			sizes[key] = st.Size()
 		}
 	}
-	err := Data.Update(id, func(in *Instance) error {
-		al := in.activeList()
+	err := store.Default.Update(id, func(in *store.Instance) error {
+		al := in.ActiveList()
 		for key, file := range files {
 			meta := in.Mods[key]
 			if meta == nil {
-				meta = &ModMeta{Source: "local", Added: time.Now().Unix()}
+				meta = &store.ModMeta{Source: "local", Added: time.Now().Unix()}
 				in.Mods[key] = meta
 			}
 			enabled := !strings.HasSuffix(file, ".disabled")
@@ -536,10 +538,10 @@ func ScanMods(id string) ([]ModInfo, error) {
 	return out, err
 }
 
-func applyModlist(id string) error {
-	files := listModFiles(id)
-	return Data.Update(id, func(in *Instance) error {
-		al := in.activeList()
+func ApplyModlist(id string) error {
+	files := ListFiles(id)
+	return store.Default.Update(id, func(in *store.Instance) error {
+		al := in.ActiveList()
 		for key, file := range files {
 			want, ok := al.Enabled[key]
 			if !ok {
@@ -553,12 +555,12 @@ func applyModlist(id string) error {
 }
 
 func setModFileState(id, key, file string, enabled bool) error {
-	cur := filepath.Join(modsDir(id), file)
+	cur := filepath.Join(Dir(id), file)
 	var target string
 	if enabled {
-		target = filepath.Join(modsDir(id), key)
+		target = filepath.Join(Dir(id), key)
 	} else {
-		target = filepath.Join(modsDir(id), key+".disabled")
+		target = filepath.Join(Dir(id), key+".disabled")
 	}
 	if cur == target {
 		return nil
@@ -566,10 +568,10 @@ func setModFileState(id, key, file string, enabled bool) error {
 	return os.Rename(cur, target)
 }
 
-func ToggleMods(id string, keys []string, enabled bool) error {
-	files := listModFiles(id)
-	return Data.Update(id, func(in *Instance) error {
-		al := in.activeList()
+func Toggle(id string, keys []string, enabled bool) error {
+	files := ListFiles(id)
+	return store.Default.Update(id, func(in *store.Instance) error {
+		al := in.ActiveList()
 		for _, k := range keys {
 			f, ok := files[k]
 			if !ok {
@@ -584,12 +586,12 @@ func ToggleMods(id string, keys []string, enabled bool) error {
 	})
 }
 
-func DeleteMods(id string, keys []string) error {
-	files := listModFiles(id)
-	return Data.Update(id, func(in *Instance) error {
+func Delete(id string, keys []string) error {
+	files := ListFiles(id)
+	return store.Default.Update(id, func(in *store.Instance) error {
 		for _, k := range keys {
 			if f, ok := files[k]; ok {
-				if err := os.Remove(filepath.Join(modsDir(id), f)); err != nil {
+				if err := os.Remove(filepath.Join(Dir(id), f)); err != nil {
 					return fmt.Errorf("não foi possível remover %s", k)
 				}
 			}
@@ -603,10 +605,10 @@ func DeleteMods(id string, keys []string) error {
 }
 
 func SetCategory(id string, keys []string, cat string) error {
-	return Data.Update(id, func(in *Instance) error {
+	return store.Default.Update(id, func(in *store.Instance) error {
 		for _, k := range keys {
 			if in.Mods[k] == nil {
-				in.Mods[k] = &ModMeta{Source: "local"}
+				in.Mods[k] = &store.ModMeta{Source: "local"}
 			}
 			in.Mods[k].Category = cat
 		}
@@ -624,15 +626,15 @@ type CategoryOp struct {
 
 func ApplyCategoryOp(id string, op CategoryOp) (string, error) {
 	newCat := ""
-	err := Data.Update(id, func(in *Instance) error {
+	err := store.Default.Update(id, func(in *store.Instance) error {
 		switch op.Action {
 		case "create":
 			name := strings.TrimSpace(op.Name)
 			if name == "" {
 				return fmt.Errorf("nome vazio")
 			}
-			newCat = NewID()
-			in.Categories = append(in.Categories, Category{ID: newCat, Name: name})
+			newCat = store.NewID()
+			in.Categories = append(in.Categories, store.Category{ID: newCat, Name: name})
 		case "rename":
 			for i := range in.Categories {
 				if in.Categories[i].ID == op.ID {
@@ -689,19 +691,19 @@ type ModlistOp struct {
 }
 
 func ApplyModlistOp(id string, op ModlistOp) error {
-	if IsRunning(id) && (op.Action == "switch" || op.Action == "delete") {
+	if process.Running(id) && (op.Action == "switch" || op.Action == "delete") {
 		return fmt.Errorf("feche o jogo antes de trocar de modlist")
 	}
-	err := Data.Update(id, func(in *Instance) error {
+	err := store.Default.Update(id, func(in *store.Instance) error {
 		switch op.Action {
 		case "create":
 			name := strings.TrimSpace(op.Name)
 			if name == "" {
 				name = fmt.Sprintf("Modlist %d", len(in.Modlists)+1)
 			}
-			ml := Modlist{ID: NewID(), Name: name, Enabled: map[string]bool{}}
+			ml := store.Modlist{ID: store.NewID(), Name: name, Enabled: map[string]bool{}}
 			if op.Copy {
-				for k, v := range in.activeList().Enabled {
+				for k, v := range in.ActiveList().Enabled {
 					ml.Enabled[k] = v
 				}
 			}
@@ -728,7 +730,7 @@ func ApplyModlistOp(id string, op ModlistOp) error {
 			}
 		case "switch":
 			in.ActiveModlist = op.ID
-			in.normalize()
+			in.Normalize()
 		default:
 			return fmt.Errorf("ação inválida")
 		}
@@ -737,37 +739,37 @@ func ApplyModlistOp(id string, op ModlistOp) error {
 	if err != nil {
 		return err
 	}
-	return applyModlist(id)
+	return ApplyModlist(id)
 }
 
-func CopyMods(from, to string, keys []string) (int, error) {
-	src, ok := Data.Get(from)
+func Copy(from, to string, keys []string) (int, error) {
+	src, ok := store.Default.Get(from)
 	if !ok {
-		return 0, server.ErrNotFound
+		return 0, store.ErrNotFound
 	}
-	if _, ok := Data.Get(to); !ok {
-		return 0, server.ErrNotFound
+	if _, ok := store.Default.Get(to); !ok {
+		return 0, store.ErrNotFound
 	}
-	files := listModFiles(from)
+	files := ListFiles(from)
 	catName := map[string]string{}
 	for _, c := range src.Categories {
 		catName[c.ID] = c.Name
 	}
-	os.MkdirAll(modsDir(to), 0o755)
+	os.MkdirAll(Dir(to), 0o755)
 	n := 0
-	err := Data.Update(to, func(dst *Instance) error {
-		al := dst.activeList()
+	err := store.Default.Update(to, func(dst *store.Instance) error {
+		al := dst.ActiveList()
 		for _, k := range keys {
 			f, ok := files[k]
 			if !ok {
 				continue
 			}
-			if err := CopyFile(filepath.Join(modsDir(from), f), filepath.Join(modsDir(to), k)); err != nil {
+			if err := minecraft.CopyFile(filepath.Join(Dir(from), f), filepath.Join(Dir(to), k)); err != nil {
 				return err
 			}
 
-			os.Remove(filepath.Join(modsDir(to), k+".disabled"))
-			meta := ModMeta{}
+			os.Remove(filepath.Join(Dir(to), k+".disabled"))
+			meta := store.ModMeta{}
 			if m := src.Mods[k]; m != nil {
 				meta = *m
 			}
@@ -780,8 +782,8 @@ func CopyMods(from, to string, keys []string) (int, error) {
 					}
 				}
 				if found == "" {
-					found = NewID()
-					dst.Categories = append(dst.Categories, Category{ID: found, Name: cn})
+					found = store.NewID()
+					dst.Categories = append(dst.Categories, store.Category{ID: found, Name: cn})
 				}
 				meta.Category = found
 			} else {
@@ -796,14 +798,14 @@ func CopyMods(from, to string, keys []string) (int, error) {
 	return n, err
 }
 
-func ImportModFile(id, name string, r io.Reader) error {
+func ImportFile(id, name string, r io.Reader) error {
 	name = filepath.Base(name)
 	low := strings.ToLower(name)
 	if !strings.HasSuffix(low, ".jar") && !strings.HasSuffix(low, ".zip") {
 		return fmt.Errorf("%s não é um .jar", name)
 	}
-	os.MkdirAll(modsDir(id), 0o755)
-	dst := filepath.Join(modsDir(id), name)
+	os.MkdirAll(Dir(id), 0o755)
+	dst := filepath.Join(Dir(id), name)
 	f, err := os.Create(dst)
 	if err != nil {
 		return err
@@ -814,9 +816,9 @@ func ImportModFile(id, name string, r io.Reader) error {
 		return err
 	}
 	f.Close()
-	return Data.Update(id, func(in *Instance) error {
-		in.Mods[name] = &ModMeta{Source: "local", Added: time.Now().Unix()}
-		in.activeList().Enabled[name] = true
+	return store.Default.Update(id, func(in *store.Instance) error {
+		in.Mods[name] = &store.ModMeta{Source: "local", Added: time.Now().Unix()}
+		in.ActiveList().Enabled[name] = true
 		return nil
 	})
 }

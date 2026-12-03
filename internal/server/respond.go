@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+
+	"hypercube/internal/store"
 )
 
 func WriteJSON(w http.ResponseWriter, v any) {
@@ -16,7 +18,7 @@ func WriteJSON(w http.ResponseWriter, v any) {
 func WriteError(w http.ResponseWriter, err error) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	code := 400
-	if err == ErrNotFound {
+	if err == store.ErrNotFound {
 		code = 404
 	}
 	w.WriteHeader(code)

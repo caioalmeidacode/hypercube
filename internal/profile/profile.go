@@ -1,11 +1,10 @@
-package launcher
+package profile
 
 import (
 	"archive/zip"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,14 +12,16 @@ import (
 	"time"
 
 	"hypercube/internal/app"
+	"hypercube/internal/events"
+	"hypercube/internal/process"
 	"hypercube/internal/server"
-	"hypercube/internal/shell"
+	"hypercube/internal/store"
 )
 
-var validName = regexp.MustCompile(`^[A-Za-z0-9_]{3,16}$`)
+var ValidName = regexp.MustCompile(`^[A-Za-z0-9_]{3,16}$`)
 
 func PublicSettings() map[string]any {
-	st := Data.Settings()
+	st := store.Default.Settings()
 	p := st.Profile
 	prof := map[string]any{"name": p.Name, "uuid": p.UUID, "created": p.Created, "avatar": ""}
 	if p.Avatar != "" {
@@ -34,7 +35,7 @@ func PublicSettings() map[string]any {
 	return map[string]any{"settings": st, "profile": prof, "mcAccount": mc}
 }
 
-func downloadsDir() string {
+func DownloadsDir() string {
 	if home, err := os.UserHomeDir(); err == nil {
 		d := filepath.Join(home, "Downloads")
 		if st, err := os.Stat(d); err == nil && st.IsDir() {
@@ -42,132 +43,13 @@ func downloadsDir() string {
 		}
 		return home
 	}
-	return Data.Root
-}
-
-func RegisterProfileAPI(handle func(string, http.HandlerFunc), mux *http.ServeMux) {
-	handle("POST /api/profile", func(w http.ResponseWriter, r *http.Request) {
-		var b struct {
-			Name string `json:"name"`
-		}
-		server.Decode(r, &b)
-		name := strings.TrimSpace(b.Name)
-		if !validName.MatchString(name) {
-			server.WriteError(w, fmt.Errorf("o nome deve ter de 3 a 16 caracteres: letras, números ou _"))
-			return
-		}
-		Data.UpdateSettings(func(st *Settings) {
-			if st.Profile.Created == 0 {
-				st.Profile.Created = time.Now().Unix()
-			}
-			st.Profile.Name = name
-			st.Profile.UUID = offlineUUID(name)
-			st.Profile.Updated = time.Now().UnixMilli()
-		})
-		ps := PublicSettings()
-		Events.Emit("profile", ps["profile"])
-		server.WriteJSON(w, ps)
-	})
-
-	handle("POST /api/profile/avatar", func(w http.ResponseWriter, r *http.Request) {
-		data, err := io.ReadAll(io.LimitReader(r.Body, 25<<20))
-		if err != nil || len(data) == 0 {
-			server.WriteError(w, fmt.Errorf("imagem inválida"))
-			return
-		}
-		ext := ImageExt(data)
-		if ext == "" {
-			server.WriteError(w, fmt.Errorf("use uma imagem PNG, JPG, WEBP ou GIF"))
-			return
-		}
-		name := "avatar" + ext
-		old := Data.Settings().Profile.Avatar
-		if old != "" && old != name {
-			os.Remove(filepath.Join(Data.Root, old))
-		}
-		if err := os.WriteFile(filepath.Join(Data.Root, name), data, 0o644); err != nil {
-			server.WriteError(w, err)
-			return
-		}
-		Data.UpdateSettings(func(st *Settings) {
-			st.Profile.Avatar = name
-			st.Profile.Updated = time.Now().UnixMilli()
-		})
-		ps := PublicSettings()
-		Events.Emit("profile", ps["profile"])
-		server.WriteJSON(w, ps)
-	})
-
-	handle("DELETE /api/profile/avatar", func(w http.ResponseWriter, r *http.Request) {
-		if a := Data.Settings().Profile.Avatar; a != "" {
-			os.Remove(filepath.Join(Data.Root, a))
-		}
-		Data.UpdateSettings(func(st *Settings) { st.Profile.Avatar = ""; st.Profile.Updated = time.Now().UnixMilli() })
-		ps := PublicSettings()
-		Events.Emit("profile", ps["profile"])
-		server.WriteJSON(w, ps)
-	})
-
-	mux.HandleFunc("GET /api/profile/avatar", func(w http.ResponseWriter, r *http.Request) {
-		a := Data.Settings().Profile.Avatar
-		if a == "" || !server.SafeName.MatchString(a) {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Cache-Control", "public, max-age=31536000")
-		http.ServeFile(w, r, filepath.Join(Data.Root, a))
-	})
-
-	handle("POST /api/profile/export", func(w http.ResponseWriter, r *http.Request) {
-		worlds := r.URL.Query().Get("worlds") != "0"
-		p, _ := Data.Profile()
-		name := p.Name
-		if name == "" {
-			name = "perfil"
-		}
-		dst := filepath.Join(downloadsDir(), fmt.Sprintf("Hypercube-%s-%s.hcbackup", name, time.Now().Format("2006-01-02-1504")))
-		go func() {
-			t := NewTask("Exportando perfil", "")
-			err := exportProfile(t, dst, worlds)
-			t.Finish(err)
-			if err == nil {
-				Events.Emit("toast", map[string]string{"kind": "ok", "text": "Backup salvo em " + dst})
-				shell.RevealFile(dst)
-			}
-		}()
-		server.WriteJSON(w, map[string]string{"path": dst})
-	})
-
-	handle("POST /api/profile/import", func(w http.ResponseWriter, r *http.Request) {
-		tmp, err := os.CreateTemp(Data.CacheDir(), "import-*.zip")
-		if err != nil {
-			server.WriteError(w, err)
-			return
-		}
-		_, err = io.Copy(tmp, r.Body)
-		tmp.Close()
-		if err != nil {
-			os.Remove(tmp.Name())
-			server.WriteError(w, err)
-			return
-		}
-		useProfile := r.URL.Query().Get("profile") == "1"
-		n, err := importProfile(tmp.Name(), useProfile)
-		os.Remove(tmp.Name())
-		if err != nil {
-			server.WriteError(w, err)
-			return
-		}
-		ps := PublicSettings()
-		Events.Emit("profile", ps["profile"])
-		server.WriteJSON(w, map[string]any{"instances": n, "profile": ps["profile"], "settings": ps["settings"]})
-	})
+	return store.Default.Root
 }
 
 const backupManifest = "hypercube-backup.json"
 
-func exportProfile(t *Task, dst string, worlds bool) error {
-	root := Data.Root
+func Export(t *events.Task, dst string, worlds bool) error {
+	root := store.Default.Root
 	var files []string
 	var total int64
 	skip := func(rel string) bool {
@@ -203,7 +85,7 @@ func exportProfile(t *Task, dst string, worlds bool) error {
 		}
 		return nil
 	})
-	st := Data.Settings()
+	st := store.Default.Settings()
 	st.MCAccount = nil
 	if st.Profile.Avatar != "" {
 		files = append(files, st.Profile.Avatar)
@@ -218,7 +100,7 @@ func exportProfile(t *Task, dst string, worlds bool) error {
 	zw := zip.NewWriter(f)
 	man, _ := json.MarshalIndent(map[string]any{
 		"app": "Hypercube", "version": app.Version, "exported": time.Now().Format(time.RFC3339),
-		"settings": st, "instances": len(Data.List()),
+		"settings": st, "instances": len(store.Default.List()),
 	}, "", "  ")
 	mw, _ := zw.Create(backupManifest)
 	mw.Write(man)
@@ -252,14 +134,14 @@ func exportProfile(t *Task, dst string, worlds bool) error {
 	return os.Rename(tmp, dst)
 }
 
-func importProfile(path string, useProfile bool) (int, error) {
+func Import(path string, useProfile bool) (int, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
 		return 0, fmt.Errorf("arquivo de backup inválido")
 	}
 	defer zr.Close()
 	var man struct {
-		Settings Settings `json:"settings"`
+		Settings store.Settings `json:"settings"`
 	}
 	found := false
 	for _, f := range zr.File {
@@ -282,13 +164,13 @@ func importProfile(path string, useProfile bool) (int, error) {
 				continue
 			}
 			nid := parts[1]
-			if _, err := os.Stat(Data.InstanceDir(nid)); err == nil {
-				nid = NewID()
+			if _, err := os.Stat(store.Default.InstanceDir(nid)); err == nil {
+				nid = store.NewID()
 			}
 			idMap[parts[1]] = nid
 		}
 	}
-	root := Data.Root
+	root := store.Default.Root
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || f.Name == backupManifest {
 			continue
@@ -325,29 +207,29 @@ func importProfile(path string, useProfile bool) (int, error) {
 	}
 
 	for old, nid := range idMap {
-		p := filepath.Join(Data.InstanceDir(nid), "instance.json")
-		var inst Instance
-		if ReadJSON(p, &inst) == nil {
+		p := filepath.Join(store.Default.InstanceDir(nid), "instance.json")
+		var inst store.Instance
+		if store.ReadJSON(p, &inst) == nil {
 			inst.ID = nid
 			if old != nid {
 				inst.Name += " (importada)"
 			}
-			WriteJSON(p, inst)
+			store.WriteJSON(p, inst)
 		}
 	}
-	Data.reloadInstances()
+	store.Default.ReloadInstances()
 	for _, nid := range idMap {
-		EmitInstance(nid)
+		process.EmitInstance(nid)
 	}
 	if useProfile {
-		Data.UpdateSettings(func(st *Settings) {
+		store.Default.UpdateSettings(func(st *store.Settings) {
 			prof := man.Settings.Profile
 			acc := st.MCAccount
 			*st = man.Settings
 			st.MCAccount = acc
 			st.Legacy = nil
 			if prof.Name != "" {
-				prof.UUID = offlineUUID(prof.Name)
+				prof.UUID = store.OfflineUUID(prof.Name)
 				prof.Updated = time.Now().UnixMilli()
 			}
 			st.Profile = prof

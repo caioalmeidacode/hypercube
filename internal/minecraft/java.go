@@ -1,4 +1,4 @@
-package launcher
+package minecraft
 
 import (
 	"fmt"
@@ -8,6 +8,10 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"hypercube/internal/download"
+	"hypercube/internal/events"
+	"hypercube/internal/store"
 )
 
 const javaRuntimeIndex = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json"
@@ -85,9 +89,9 @@ func consoleJava(p string) string {
 	return p
 }
 
-func ensureJava(t *Task, v *VersionJSON, override string) (string, error) {
+func ensureJava(t *events.Task, v *VersionJSON, override string) (string, error) {
 	if override == "" {
-		override = Data.Settings().JavaPath
+		override = store.Default.Settings().JavaPath
 	}
 	if override != "" {
 		if _, err := os.Stat(override); err == nil {
@@ -113,8 +117,8 @@ func ensureJava(t *Task, v *VersionJSON, override string) (string, error) {
 	return "", fmt.Errorf("não foi possível obter o Java %d (%s): %v", major, component, err)
 }
 
-func installRuntime(t *Task, component string) (string, error) {
-	home := Data.SharedDir("runtimes", component)
+func installRuntime(t *events.Task, component string) (string, error) {
+	home := store.Default.SharedDir("runtimes", component)
 	marker := filepath.Join(home, ".hypercube-complete")
 	if _, err := os.Stat(marker); err == nil {
 		bin := javaBinIn(home, false)
@@ -123,7 +127,7 @@ func installRuntime(t *Task, component string) (string, error) {
 		}
 	}
 	var index map[string]map[string][]runtimeEntry
-	if err := cachedJSON(javaRuntimeIndex, "java_runtimes.json", 24*time.Hour, &index); err != nil {
+	if err := download.CachedJSON(javaRuntimeIndex, "java_runtimes.json", 24*time.Hour, &index); err != nil {
 		return "", err
 	}
 	entries := index[javaPlatform()][component]
@@ -132,10 +136,10 @@ func installRuntime(t *Task, component string) (string, error) {
 	}
 	e := entries[0]
 	var man runtimeManifest
-	if err := getJSON(e.Manifest.URL, &man); err != nil {
+	if err := download.GetJSON(e.Manifest.URL, &man); err != nil {
 		return "", err
 	}
-	var dls []DL
+	var dls []download.DL
 	var execs []string
 	for name, f := range man.Files {
 		dst := filepath.Join(home, filepath.FromSlash(name))
@@ -143,7 +147,7 @@ func installRuntime(t *Task, component string) (string, error) {
 		case "directory":
 			os.MkdirAll(dst, 0o755)
 		case "file":
-			dls = append(dls, DL{URL: f.Downloads.Raw.URL, Path: dst, SHA1: f.Downloads.Raw.SHA1, Size: f.Downloads.Raw.Size})
+			dls = append(dls, download.DL{URL: f.Downloads.Raw.URL, Path: dst, SHA1: f.Downloads.Raw.SHA1, Size: f.Downloads.Raw.Size})
 			if f.Executable {
 				execs = append(execs, dst)
 			}
@@ -152,7 +156,7 @@ func installRuntime(t *Task, component string) (string, error) {
 	if t != nil {
 		t.SetDetail("Java " + e.Version.Name)
 	}
-	if err := downloadAll(t, "Java "+e.Version.Name, dls); err != nil {
+	if err := download.All(t, "Java "+e.Version.Name, dls); err != nil {
 		return "", err
 	}
 	if runtime.GOOS != "windows" {
@@ -188,8 +192,8 @@ func findSystemJava() string {
 	return ""
 }
 
-func javaForMC(t *Task, mc string) (string, error) {
-	v, err := loadVersion(mc)
+func JavaForMC(t *events.Task, mc string) (string, error) {
+	v, err := LoadVersion(mc)
 	if err != nil {
 		return "", err
 	}

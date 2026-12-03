@@ -1,8 +1,6 @@
-package launcher
+package launch
 
 import (
-	"crypto/md5"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,69 +10,18 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"hypercube/internal/app"
-	"hypercube/internal/server"
+	"hypercube/internal/auth"
+	"hypercube/internal/events"
+	"hypercube/internal/loaders"
+	"hypercube/internal/minecraft"
+	"hypercube/internal/mods"
+	"hypercube/internal/process"
 	"hypercube/internal/shell"
+	"hypercube/internal/store"
 )
-
-type GameProc struct {
-	cmd     *exec.Cmd
-	started time.Time
-	mu      sync.Mutex
-	logs    []string
-}
-
-var (
-	procMu sync.Mutex
-	procs  = map[string]*GameProc{}
-	logBuf = map[string][]string{}
-)
-
-func RunningGames() int {
-	procMu.Lock()
-	defer procMu.Unlock()
-	return len(procs)
-}
-
-func IsRunning(id string) bool {
-	procMu.Lock()
-	defer procMu.Unlock()
-	_, ok := procs[id]
-	return ok
-}
-
-func AppendLog(id, line string) {
-	procMu.Lock()
-	b := append(logBuf[id], line)
-	if len(b) > 5000 {
-		b = b[len(b)-5000:]
-	}
-	logBuf[id] = b
-	procMu.Unlock()
-	Events.Emit("log", map[string]string{"instance": id, "line": line})
-}
-
-func GetLogs(id string) []string {
-	procMu.Lock()
-	defer procMu.Unlock()
-	return append([]string{}, logBuf[id]...)
-}
-
-func clearLogs(id string) {
-	procMu.Lock()
-	delete(logBuf, id)
-	procMu.Unlock()
-}
-
-func offlineUUID(name string) string {
-	h := md5.Sum([]byte("OfflinePlayer:" + name))
-	h[6] = (h[6] & 0x0f) | 0x30
-	h[8] = (h[8] & 0x3f) | 0x80
-	return hex.EncodeToString(h[:])
-}
 
 func dashUUID(u string) string {
 	u = strings.ReplaceAll(u, "-", "")
@@ -105,10 +52,10 @@ func collectArgs(raw []json.RawMessage, features map[string]bool) []string {
 			continue
 		}
 		var obj struct {
-			Rules []Rule          `json:"rules"`
-			Value json.RawMessage `json:"value"`
+			Rules []minecraft.Rule `json:"rules"`
+			Value json.RawMessage  `json:"value"`
 		}
-		if json.Unmarshal(r, &obj) != nil || !rulesAllow(obj.Rules, features) {
+		if json.Unmarshal(r, &obj) != nil || !minecraft.RulesAllow(obj.Rules, features) {
 			continue
 		}
 		var one string
@@ -153,85 +100,78 @@ func splitArgs(s string) []string {
 	return out
 }
 
-func InstallInstance(id string) error {
-	inst, ok := Data.Get(id)
+func Install(id string) error {
+	inst, ok := store.Default.Get(id)
 	if !ok {
-		return server.ErrNotFound
+		return store.ErrNotFound
 	}
-	t := NewTask("Instalando "+inst.Name, id)
+	t := events.NewTask("Instalando "+inst.Name, id)
 	err := func() error {
 		t.Stage("Minecraft "+inst.MCVersion, 0)
-		if _, err := loadVersion(inst.MCVersion); err != nil {
+		if _, err := minecraft.LoadVersion(inst.MCVersion); err != nil {
 			return err
 		}
-		vid, err := installLoader(t, inst.MCVersion, inst.Loader, inst.LoaderVersion)
+		vid, err := loaders.Install(t, inst.MCVersion, inst.Loader, inst.LoaderVersion)
 		if err != nil {
 			return err
 		}
-		if _, err := prepareVersion(t, vid, Data.GameDir(id), inst.JavaPath); err != nil {
+		if _, err := minecraft.PrepareVersion(t, vid, store.Default.GameDir(id), inst.JavaPath); err != nil {
 			return err
 		}
-		return Data.Update(id, func(in *Instance) error {
+		return store.Default.Update(id, func(in *store.Instance) error {
 			in.VersionID = vid
 			in.Installed = true
 			return nil
 		})
 	}()
 	t.Finish(err)
-	EmitInstance(id)
+	process.EmitInstance(id)
 	return err
 }
 
-func EmitInstance(id string) {
-	if in, ok := Data.Get(id); ok {
-		in.Mods = nil
-		Events.Emit("instance", map[string]any{"instance": in, "running": IsRunning(id)})
-	}
-}
-
-func LaunchInstance(id string) error {
-	if IsRunning(id) {
+func Start(id string) error {
+	if process.Running(id) {
 		return fmt.Errorf("a instância já está em execução")
 	}
-	inst, ok := Data.Get(id)
+	inst, ok := store.Default.Get(id)
 	if !ok {
-		return server.ErrNotFound
+		return store.ErrNotFound
 	}
-	acc, err := gameIdentity(id)
+	acc, err := auth.IdentityFor(id)
 	if err != nil {
 		return err
 	}
-	t := NewTask("Iniciando "+inst.Name, id)
+	t := events.NewTask("Iniciando "+inst.Name, id)
 	err = func() error {
 		vid := inst.VersionID
 		if !inst.Installed || vid == "" {
-			if _, err := loadVersion(inst.MCVersion); err != nil {
+			if _, err := minecraft.LoadVersion(inst.MCVersion); err != nil {
 				return err
 			}
-			v, err := installLoader(t, inst.MCVersion, inst.Loader, inst.LoaderVersion)
+			v, err := loaders.Install(t, inst.MCVersion, inst.Loader, inst.LoaderVersion)
 			if err != nil {
 				return err
 			}
 			vid = v
 		}
-		gameDir := Data.GameDir(id)
+		gameDir := store.Default.GameDir(id)
 		os.MkdirAll(gameDir, 0o755)
-		applyModlist(id)
-		p, err := prepareVersion(t, vid, gameDir, inst.JavaPath)
+		mods.ApplyModlist(id)
+		p, err := minecraft.PrepareVersion(t, vid, gameDir, inst.JavaPath)
 		if err != nil {
 			return err
 		}
-		Data.Update(id, func(in *Instance) error { in.VersionID = vid; in.Installed = true; return nil })
+		store.Default.Update(id, func(in *store.Instance) error { in.VersionID = vid; in.Installed = true; return nil })
 		t.Stage("Abrindo o jogo", 0)
 		return startProcess(id, inst, acc, p, gameDir)
 	}()
 	t.Finish(err)
-	EmitInstance(id)
+	process.EmitInstance(id)
 	return err
 }
 
-func startProcess(id string, inst Instance, acc GameIdentity, p *Prepared, gameDir string) error {
-	st := Data.Settings()
+func startProcess(id string, inst store.Instance, acc auth.Identity, p *minecraft.Prepared, gameDir string) error {
+	st := store.Default.Settings()
 	v := p.Version
 	sep := ":"
 	if runtime.GOOS == "windows" {
@@ -254,7 +194,7 @@ func startProcess(id string, inst Instance, acc GameIdentity, p *Prepared, gameD
 	}
 	uuid := acc.UUID
 	if uuid == "" {
-		uuid = offlineUUID(acc.Name)
+		uuid = store.OfflineUUID(acc.Name)
 	}
 	token := acc.Token
 	userType := acc.UserType
@@ -283,7 +223,7 @@ func startProcess(id string, inst Instance, acc GameIdentity, p *Prepared, gameD
 		"launcher_version":    app.Version,
 		"classpath":           strings.Join(cp, sep),
 		"classpath_separator": sep,
-		"library_directory":   Data.SharedDir("libraries"),
+		"library_directory":   store.Default.SharedDir("libraries"),
 		"resolution_width":    strconv.Itoa(st.Width),
 		"resolution_height":   strconv.Itoa(st.Height),
 		"primary_jar":         p.ClientJar,
@@ -340,7 +280,7 @@ func startProcess(id string, inst Instance, acc GameIdentity, p *Prepared, gameD
 	finalArgs := args
 	if major >= 9 && runtime.GOOS == "windows" {
 
-		argfile := filepath.Join(Data.InstanceDir(id), "launch.args")
+		argfile := filepath.Join(store.Default.InstanceDir(id), "launch.args")
 		var sb strings.Builder
 		for _, a := range args {
 			sb.WriteString(`"` + strings.ReplaceAll(strings.ReplaceAll(a, `\`, `\\`), `"`, `\"`) + `"` + "\n")
@@ -353,30 +293,27 @@ func startProcess(id string, inst Instance, acc GameIdentity, p *Prepared, gameD
 	cmd := exec.Command(java, finalArgs...)
 	cmd.Dir = gameDir
 	shell.HideWindow(cmd)
-	clearLogs(id)
+	process.ClearLogs(id)
 	masked := strings.Join(args, " ")
 	if len(token) > 4 {
 		masked = strings.ReplaceAll(masked, token, "•••")
 	}
-	AppendLog(id, "[Hypercube] Java: "+java)
-	AppendLog(id, "[Hypercube] Versão: "+v.ID+" · Main: "+v.MainClass)
+	process.AppendLog(id, "[Hypercube] Java: "+java)
+	process.AppendLog(id, "[Hypercube] Versão: "+v.ID+" · Main: "+v.MainClass)
 	if len(masked) > 4000 {
 		masked = masked[:4000] + " …"
 	}
-	AppendLog(id, "[Hypercube] Args: "+masked)
-	lp := &log4jParser{emit: func(l string) { AppendLog(id, l) }}
-	lw := &lineWriter{fn: lp.Line}
+	process.AppendLog(id, "[Hypercube] Args: "+masked)
+	lp := &log4jParser{emit: func(l string) { process.AppendLog(id, l) }}
+	lw := loaders.NewLineWriter(lp.Line)
 	cmd.Stdout = lw
 	cmd.Stderr = lw
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	gp := &GameProc{cmd: cmd, started: time.Now()}
-	procMu.Lock()
-	procs[id] = gp
-	procMu.Unlock()
-	Data.Update(id, func(in *Instance) error { in.LastPlayed = time.Now().Unix(); return nil })
-	EmitInstance(id)
+	started := process.Track(id, cmd)
+	store.Default.Update(id, func(in *store.Instance) error { in.LastPlayed = time.Now().Unix(); return nil })
+	process.EmitInstance(id)
 	go func() {
 		err := cmd.Wait()
 		lw.Flush()
@@ -384,28 +321,16 @@ func startProcess(id string, inst Instance, acc GameIdentity, p *Prepared, gameD
 		if cmd.ProcessState != nil {
 			code = cmd.ProcessState.ExitCode()
 		}
-		procMu.Lock()
-		delete(procs, id)
-		procMu.Unlock()
-		dur := int64(time.Since(gp.started).Seconds())
-		Data.Update(id, func(in *Instance) error { in.Playtime += dur; return nil })
+		process.Untrack(id)
+		dur := int64(time.Since(started).Seconds())
+		store.Default.Update(id, func(in *store.Instance) error { in.Playtime += dur; return nil })
 		msg := fmt.Sprintf("[Hypercube] Jogo encerrado (código %d)", code)
 		if err != nil && code == 0 {
 			msg += ": " + err.Error()
 		}
-		AppendLog(id, msg)
-		Events.Emit("exit", map[string]any{"instance": id, "code": code, "crashed": code != 0 && time.Since(gp.started) < 10*time.Minute})
-		EmitInstance(id)
+		process.AppendLog(id, msg)
+		events.Default.Emit("exit", map[string]any{"instance": id, "code": code, "crashed": code != 0 && time.Since(started) < 10*time.Minute})
+		process.EmitInstance(id)
 	}()
 	return nil
-}
-
-func KillInstance(id string) error {
-	procMu.Lock()
-	gp, ok := procs[id]
-	procMu.Unlock()
-	if !ok || gp.cmd.Process == nil {
-		return fmt.Errorf("não está em execução")
-	}
-	return gp.cmd.Process.Kill()
 }
