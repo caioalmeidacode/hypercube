@@ -63,7 +63,7 @@ Mojang requires every third-party launcher to use its own Azure application.
 | Path | Purpose |
 | --- | --- |
 | `cmd/hypercube/` | Entry point: flags, wiring, window lifetime; Windows resources (`rsrc_windows_amd64.syso`) |
-| `internal/app/` | Version |
+| `internal/app/` | Name |
 | `internal/api/` | HTTP routes |
 | `internal/store/` | Instances, settings and profile data on disk |
 | `internal/events/` | Event hub and tasks |

@@ -99,7 +99,7 @@ func Export(t *events.Task, dst string, worlds bool) error {
 	}
 	zw := zip.NewWriter(f)
 	man, _ := json.MarshalIndent(map[string]any{
-		"app": "Hypercube", "version": app.Version, "exported": time.Now().Format(time.RFC3339),
+		"app": app.Name, "exported": time.Now().Format(time.RFC3339),
 		"settings": st, "instances": len(store.Default.List()),
 	}, "", "  ")
 	mw, _ := zw.Create(backupManifest)

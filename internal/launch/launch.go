@@ -220,7 +220,7 @@ func startProcess(id string, inst store.Instance, acc auth.Identity, p *minecraf
 		"version_type":        "Hypercube",
 		"natives_directory":   p.Natives,
 		"launcher_name":       "Hypercube",
-		"launcher_version":    app.Version,
+		"launcher_version":    app.Name,
 		"classpath":           strings.Join(cp, sep),
 		"classpath_separator": sep,
 		"library_directory":   store.Default.SharedDir("libraries"),
@@ -252,7 +252,7 @@ func startProcess(id string, inst store.Instance, acc auth.Identity, p *minecraf
 		args = append(args,
 			"-Djava.library.path="+p.Natives,
 			"-Dminecraft.launcher.brand=Hypercube",
-			"-Dminecraft.launcher.version="+app.Version,
+			"-Dminecraft.launcher.version="+app.Name,
 			"-cp", vars["classpath"])
 	}
 	if p.LogConfig != "" && v.Logging != nil && v.Logging.Client != nil {

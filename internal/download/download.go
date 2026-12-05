@@ -22,7 +22,7 @@ import (
 	"hypercube/internal/store"
 )
 
-const userAgent = "Hypercube/" + app.Version + " (minecraft launcher)"
+const userAgent = app.Name + " (minecraft launcher)"
 
 var httpClient = &http.Client{
 	Timeout: 0,

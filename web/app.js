@@ -82,7 +82,7 @@ function instIcon(inst, cls = "ico") {
 }
 
 const S = {
-  instances: [], running: {}, tasks: {}, settings: {}, profile: { name: "", avatar: "" }, mcAccount: null, version: "",
+  instances: [], running: {}, tasks: {}, settings: {}, profile: { name: "", avatar: "" }, mcAccount: null,
   route: { view: "library" },
   versions: null,
   mods: null, modsFor: null, filter: "", selected: new Set(), updates: {}, lastSel: null,
@@ -238,7 +238,7 @@ function renderSidebar() {
   const sb = $("#sidebar");
   if (!$(".brand", sb)) {
     sb.innerHTML = `
-      <div class="brand"><canvas id="logo"></canvas><div><div class="word">Hypercube</div><div class="ver mono" id="ver"></div></div></div>
+      <div class="brand"><canvas id="logo"></canvas><div class="word">Hypercube</div></div>
       <nav class="nav" id="nav"></nav>
       <div class="nav-label"><span>Instâncias</span><button title="Nova instância" id="side-new">${svg("plus")}</button></div>
       <div class="side-instances" id="side-insts"></div>
@@ -246,7 +246,6 @@ function renderSidebar() {
     sideCanvasStop = Tesseract.attach($("#logo"), { line: 1.15, scale: 1.25 });
     $("#side-new").onclick = openCreate;
   }
-  $("#ver").textContent = "v" + S.version;
   const r = S.route;
   const navs = [["library", "Biblioteca", "library"], ["explore", "Explorar", "compass"], ["settings", "Configurações", "settings"]];
   $("#nav").innerHTML = navs.map(([v, l, ic]) => `<button class="nav-item ${r.view === v ? "active" : ""}" data-nav="${v}">${svg(ic)}<span>${l}</span></button>`).join("");
@@ -1246,7 +1245,7 @@ function viewSettings(v) {
       </div></div>
     <div class="section" style="--i:5"><h3>${svg("sparkle")}Interface</h3>
       <div class="setting-row"><div><div class="sl">Reduzir animações</div><div class="sd">Desliga transições e o hipercubo animado</div></div><button class="switch ${st.reducedMotion ? "on" : ""}" id="s-red"></button></div></div>
-    <div class="section" style="--i:6"><h3>${svg("info")}Sobre</h3><div class="desc">Hypercube v${esc(S.version)} — launcher de Minecraft minimalista.</div>
+    <div class="section" style="--i:6"><h3>${svg("info")}Sobre</h3><div class="desc">Hypercube, launcher de Minecraft minimalista.</div>
       <div class="row"><button class="btn" id="s-data">${svg("folder")}Abrir pasta de dados</button><span class="hint mono">${esc(S.dataDir || "")}</span></div></div>
   </div>`;
   renderProfileSection();
@@ -1579,7 +1578,7 @@ function connectEvents() {
 async function refreshState() {
   const st = await api("GET", "/api/state");
   S.instances = st.instances; S.running = st.running || {}; S.settings = st.settings; S.profile = st.profile || { name: "" }; S.mcAccount = st.mcAccount || null;
-  S.version = st.version; S.dataDir = st.dataDir;
+  S.dataDir = st.dataDir;
   S.tasks = {}; (st.tasks || []).forEach(t => S.tasks[t.id] = t);
   document.body.classList.toggle("reduced", !!S.settings.reducedMotion);
 }

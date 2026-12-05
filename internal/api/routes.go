@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"hypercube/internal/app"
 	"hypercube/internal/auth"
 	"hypercube/internal/events"
 	"hypercube/internal/launch"
@@ -86,7 +85,7 @@ func Register(mux *http.ServeMux, token string) {
 		server.WriteJSON(w, map[string]any{
 			"instances": store.Default.List(), "running": running, "tasks": events.TaskSnapshot(),
 			"settings": ps["settings"], "profile": ps["profile"], "mcAccount": ps["mcAccount"],
-			"version": app.Version, "dataDir": store.Default.Root,
+			"dataDir": store.Default.Root,
 		})
 	})
 
