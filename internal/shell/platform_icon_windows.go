@@ -53,14 +53,15 @@ func fixWindowIcons(stop <-chan struct{}) {
 	sy, _, _ := procGetSystemMetrics.Call(smCySmIcon)
 	big := loadAppIcon(cx, cy)
 	small := loadAppIcon(sx, sy)
-	if big == 0 {
-		return
-	}
 	cb := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
 		if v, _, _ := procIsWindowVisible.Call(hwnd); v == 0 {
 			return 1
 		}
 		if windowText(procGetClassNameW, hwnd) != "Chrome_WidgetWin_1" || windowText(procGetWindowTextW, hwnd) != "Hypercube" {
+			return 1
+		}
+		tagWindow(hwnd)
+		if big == 0 {
 			return 1
 		}
 		cur, _, _ := procSendMessageW.Call(hwnd, wmGetIcon, iconBig, 0)
@@ -85,4 +86,7 @@ func fixWindowIcons(stop <-chan struct{}) {
 	}
 }
 
-func StartIconFixer() { go fixWindowIcons(nil) }
+func StartIconFixer() {
+	adoptAppID()
+	go fixWindowIcons(nil)
+}
